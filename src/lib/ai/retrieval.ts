@@ -1,10 +1,12 @@
 import { getDb } from "@/lib/db";
-import { chunks, documents } from "@/lib/db/schema";
+import { chunks, documents, organizations } from "@/lib/db/schema";
 import { and, asc, cosineDistance, desc, eq, inArray, notInArray, sql, type SQL } from "drizzle-orm";
 import { embedTexts } from "./embeddings";
 import { formatDocDate } from "@/lib/utils";
 import type { DocKind } from "@/lib/db/schema";
 import { searchKinds, titleHints } from "./lookup";
+import { hasOpenAI } from "./provider";
+import { guessDocument, rerankPassages } from "./search-assist";
 
 export interface RetrievedChunk {
   chunkId: string;
@@ -40,10 +42,12 @@ export interface RetrieveOptions {
 }
 
 /** Bump when ranking changes; history and scores are in bench/enterpriserag/VERSIONS.md. */
-export const SEARCH_VERSION = "2.0";
+export const SEARCH_VERSION = "4.1";
 
 /** How many passages each search method contributes per query. */
-const CANDIDATES = 24;
+const CANDIDATES = 50;
+/** How many of the merged passages the reranker reads. */
+const RERANK_FROM = 50;
 const PER_DOCUMENT = 3;
 /**
  * Passages returned in total. There is no similarity cutoff: "close to the best hit"
@@ -195,12 +199,20 @@ interface Candidate {
   forced?: boolean;
 }
 
+interface Ranking {
+  /** What to report as the query behind these passages. */
+  label: string;
+  vectorRows: Row[];
+  keywordRows: Row[];
+}
+
 async function searchOne(
   orgId: string,
   documentScope: SQL | undefined,
   query: string,
-  embedding: number[]
-): Promise<Candidate[]> {
+  embedding: number[],
+  label = query
+): Promise<Ranking> {
   const db = getDb();
   const scope = and(eq(chunks.orgId, orgId), documentScope);
   const distance = cosineDistance(chunks.embedding, embedding);
@@ -215,6 +227,7 @@ async function searchOne(
   const vectorSearch = db.transaction(async (tx) => {
     // The index is shared by every org. Keep scanning until enough rows pass the filter.
     await tx.execute(sql`set local hnsw.iterative_scan = strict_order`);
+    await tx.execute(sql`set local hnsw.ef_search = 200`);
     return tx.select(fields).from(chunks).where(scope).orderBy(asc(distance)).limit(CANDIDATES);
   });
 
@@ -243,7 +256,7 @@ async function searchOne(
   })();
 
   const [vectorRows, keywordRows] = await Promise.all([vectorSearch, keywordSearch]);
-  return fuse(query, vectorRows, keywordRows);
+  return { label, vectorRows, keywordRows };
 }
 
 interface Row {
@@ -255,17 +268,17 @@ interface Row {
 
 /**
  * Reciprocal rank fusion. The two methods score on different scales, so only positions
- * are combined; a passage found by both adds its points from each.
+ * are combined; a passage found several times adds its points from each.
  */
-function fuse(query: string, vectorRows: Row[], keywordRows: Row[]): Candidate[] {
+function fuse(rankings: Ranking[]): Candidate[] {
   const merged = new Map<string, Candidate>();
-  const add = (rows: Row[], matchedBy: "vector" | "keyword") =>
+  const add = (rows: Row[], matchedBy: "vector" | "keyword", label: string) =>
     rows.forEach((row, rank) => {
       const points = 1 / (RRF_K + rank);
       const prior = merged.get(row.chunkId);
       if (prior) {
         prior.score += points;
-        prior.matchedBy = "both";
+        if (prior.matchedBy !== matchedBy) prior.matchedBy = "both";
         return;
       }
       merged.set(row.chunkId, {
@@ -274,12 +287,14 @@ function fuse(query: string, vectorRows: Row[], keywordRows: Row[]): Candidate[]
         content: row.content,
         similarity: 1 - Number(row.distance),
         score: points,
-        matchedQuery: query,
+        matchedQuery: label,
         matchedBy,
       });
     });
-  add(vectorRows, "vector");
-  add(keywordRows, "keyword");
+  for (const { label, vectorRows, keywordRows } of rankings) {
+    add(vectorRows, "vector", label);
+    add(keywordRows, "keyword", label);
+  }
   return Array.from(merged.values()).sort((a, b) => b.score - a.score);
 }
 
@@ -343,18 +358,27 @@ async function coverNamed(
   return silent;
 }
 
-/**
- * Hybrid search over the org's knowledge base. Each query runs a pgvector cosine
- * search and a keyword search (BM25 where available), and the two rankings are fused
- * by position. Queries take turns adding their next best passage, skipping documents
- * that already have enough, until the limit is reached. By default only the newest
- * document in each series is searched.
- */
 export interface RetrieveResult {
   chunks: RetrievedChunk[];
   silent: Array<{ documentTitle: string; dated: string; reason: string }>;
+  /** Model steps that failed or timed out, so results are weaker than usual. */
+  skipped: Array<"guess" | "rerank">;
+  /** Tokens used by the model steps. */
+  tokens: { input: number; output: number };
 }
 
+/**
+ * Hybrid search over the org's knowledge base.
+ *
+ * 1. A model guesses what the answering document looks like, to bridge everyday wording
+ *    and the terms documents use.
+ * 2. The question, the queries, and the guess each run a pgvector cosine search and a
+ *    keyword search (BM25 where available). All rankings are fused by position.
+ * 3. A model reads the best passages and puts the useful ones first.
+ *
+ * Without a model, or if a call fails, the fused order is used. By default only the
+ * newest document in each series is searched.
+ */
 export async function retrieveDetailed(
   orgId: string,
   input: string | RetrieveOptions,
@@ -362,28 +386,48 @@ export async function retrieveDetailed(
 ): Promise<RetrieveResult> {
   const opts: RetrieveOptions = typeof input === "string" ? { queries: [input], k } : input;
   const queries = opts.queries.map((q) => q.trim()).filter(Boolean).slice(0, 6);
-  if (!queries.length) return { chunks: [], silent: [] };
+  const empty: RetrieveResult = { chunks: [], silent: [], skipped: [], tokens: { input: 0, output: 0 } };
+  if (!queries.length) return empty;
+
+  const question = opts.question?.trim() || queries[0];
+  const searches = Array.from(new Set([question, ...queries]));
+  // A follow-up such as "and in March?" only makes sense next to the queries written for it.
+  const target = searches.length > 1 ? `${question}\nSearching for: ${queries.join("; ")}` : question;
+
+  const searchQuestions = async (scope: SQL | undefined) => {
+    const embeddings = await embedTexts(searches);
+    return Promise.all(searches.map((q, i) => searchOne(orgId, scope, q, embeddings[i])));
+  };
+  const searchGuess = async (scope: SQL | undefined) => {
+    const [org] = await getDb()
+      .select({ oneLiner: organizations.oneLiner })
+      .from(organizations)
+      .where(eq(organizations.id, orgId));
+    const guess = await guessDocument(target, org?.oneLiner);
+    if (!guess.value) return { guess, rankings: [] };
+    const [embedding] = await embedTexts([guess.value]);
+    // Labelled with the question: a guess can hold invented facts and must not leave search.
+    return { guess, rankings: [await searchOne(orgId, scope, guess.value, embedding, question)] };
+  };
 
   const { ids, scope, byId, isLatest } = await eligibleDocuments(orgId, opts);
-  if (!ids.length) return { chunks: [], silent: [] };
+  if (!ids.length) return empty;
+  const [asked, guessed] = await Promise.all([searchQuestions(scope), searchGuess(scope)]);
 
-  const embeddings = await embedTexts(queries);
-  const perQuery = await Promise.all(queries.map((q, i) => searchOne(orgId, scope, q, embeddings[i])));
+  const fused = fuse([...asked, ...guessed.rankings]);
+  const read = fused.slice(0, RERANK_FROM);
+  const ranked = await rerankPassages(target, read.map((c) => c.content));
+  const order = [...(ranked.value ?? []).map((i) => read[i]), ...fused];
 
   const picked = new Map<string, Candidate>();
   const perDoc = new Map<string, number>();
   const limit = opts.k ?? DEFAULT_K;
-  const depth = Math.max(0, ...perQuery.map((r) => r.length));
-  for (let i = 0; i < depth && picked.size < limit; i++) {
-    for (const results of perQuery) {
-      const c = results[i];
-      if (!c || picked.has(c.chunkId)) continue;
-      const n = perDoc.get(c.documentId) ?? 0;
-      if (n >= PER_DOCUMENT) continue;
-      picked.set(c.chunkId, c);
-      perDoc.set(c.documentId, n + 1);
-      if (picked.size >= limit) break;
-    }
+  for (const c of order) {
+    if (picked.size >= limit) break;
+    const n = perDoc.get(c.documentId) ?? 0;
+    if (picked.has(c.chunkId) || n >= PER_DOCUMENT) continue;
+    picked.set(c.chunkId, c);
+    perDoc.set(c.documentId, n + 1);
   }
 
   const silent = await coverNamed(
@@ -414,7 +458,18 @@ export async function retrieveDetailed(
       forced: Boolean(c.forced),
     };
   });
-  return { chunks, silent };
+  const skipped: RetrieveResult["skipped"] = [];
+  if (hasOpenAI() && !guessed.guess.value) skipped.push("guess");
+  if (hasOpenAI() && !ranked.value && read.length > 1) skipped.push("rerank");
+  return {
+    chunks,
+    silent,
+    skipped,
+    tokens: {
+      input: guessed.guess.tokens.input + ranked.tokens.input,
+      output: guessed.guess.tokens.output + ranked.tokens.output,
+    },
+  };
 }
 
 export async function retrieveContext(

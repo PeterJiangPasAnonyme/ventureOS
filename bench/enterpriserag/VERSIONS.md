@@ -25,7 +25,7 @@ Version 2.0 was built before these 39 questions were drawn. They came with 641 m
 | 39 new questions, none basic or reworded | 56.4% (22) | 69.2% (27) |
 | 141 tuning questions | 55.3% (78) | 78.0% (110) |
 
-## Trials that use a model (not in the app yet)
+## Trials that use a model
 
 All 180 questions (141 tuning and 39 newer), 10,641 documents, 15 passages, `gpt-5.4-mini`. Replayed from saved
 model answers with `replay_models.py`. "Weighted" follows the mix of question types in the full benchmark.
@@ -40,3 +40,28 @@ model answers with `replay_models.py`. "Weighted" follows the mix of question ty
 | **4.1** | **Guess the document, then rerank** | **85.6% (154)** | **87.2%** | **18 / 1** |
 
 The guess can contain invented facts. It is only used to search and must never reach the answer.
+
+## 4.1 in the app
+
+Real runs on the same 180 questions. Model answers vary between runs, so the result differs slightly from the replay.
+
+| Question type | 2.0 (replayed) | 4.1 (real run) |
+|---|---|---|
+| **All, weighted** | **77.6%** | **86.8%** |
+| All, unweighted | 137 of 180 | 152 of 180 |
+
+4.1 fixed 18 questions and broke 3. A search takes about 5.2 s (median, 4 at once) instead of 0.8 s, and costs about 1.1 cents.
+
+In the trial, 53 of 180 guesses held numbers or dates the question did not, although the prompt forbids it. The app
+now removes them in code (`withoutInventedNumbers`). That did not change the 3.2 score. Invented names are not caught.
+Passages found through the guess are labelled with the question, so the guess text never reaches the answering model.
+
+### What still fails
+
+28 questions, 68 missing documents:
+
+| Group | Questions | Missing documents |
+|---|---|---|
+| "List or count every..." questions, which need up to 10 documents | 5 | 33 |
+| Answer spread over several documents | 16 | 28 |
+| One document, usually described in roundabout words | 7 | 7 |

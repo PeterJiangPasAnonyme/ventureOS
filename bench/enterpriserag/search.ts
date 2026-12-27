@@ -5,8 +5,8 @@
  *   npm run bench:search -- --name v2.0 --explain  why that saved run missed each document
  *   npm run bench:search -- --name v2.0 --fresh    questions no version was tuned on
  *
- * The question itself is the only query, so no chat model is involved and runs are
- * comparable. In the app a model writes one to four queries instead.
+ * The question itself is the only query, so runs are comparable. In the app a model
+ * also writes one to four queries. Costs about 1.1 cents per question since 4.1.
  * The held-out test questions need --final; they are for the last measurement only.
  */
 import fs from "fs";
@@ -14,6 +14,7 @@ import path from "path";
 import postgres from "postgres";
 import { embedTexts } from "../../src/lib/ai/embeddings";
 import { searchKinds } from "../../src/lib/ai/lookup";
+import { SEARCH_MODEL } from "../../src/lib/ai/provider";
 import { SEARCH_VERSION, retrieveDetailed } from "../../src/lib/ai/retrieval";
 import { assertBudget, cost, record } from "./spend";
 
@@ -31,11 +32,12 @@ interface Outcome {
   returned: string[];
   missed: string[];
   ms: number;
+  skipped?: string[];
   why?: Record<string, string>;
 }
 
 /** Matches CANDIDATES in retrieval.ts, for explaining misses. */
-const CANDIDATES = 24;
+const CANDIDATES = 50;
 const CONCURRENCY = 4;
 const DATA = path.join(__dirname, "data");
 
@@ -95,12 +97,13 @@ async function main() {
   if (absent.length) throw new Error(`${absent.length} required documents are not loaded`);
 
   const tokens = Math.ceil(questions.reduce((n, q) => n + q.question.length, 0) / 3);
-  assertBudget(cost("text-embedding-3-small", tokens));
+  assertBudget(cost("text-embedding-3-small", tokens) + (explain ? 0 : cost(SEARCH_MODEL, questions.length * 15_000, questions.length * 500)));
 
   const search = async (q: Question): Promise<Outcome> => {
     const started = Date.now();
-    const { chunks } = await retrieveDetailed(org.id, { queries: [q.question], question: q.question });
+    const { chunks, skipped, tokens: used } = await retrieveDetailed(org.id, { queries: [q.question], question: q.question });
     const ms = Date.now() - started;
+    record(`search:${split}:${name}`, SEARCH_MODEL, used.input, used.output);
     const returned = Array.from(new Set(chunks.map((c) => benchId.get(c.documentId)!)));
     const required = Array.from(new Set(q.expected_doc_ids));
     return {
@@ -110,6 +113,7 @@ async function main() {
       returned,
       missed: required.filter((d) => !returned.includes(d)),
       ms,
+      ...(skipped.length ? { skipped } : {}),
     };
   };
   let rows: Outcome[];
@@ -146,8 +150,8 @@ async function main() {
           : rank > 100
             ? "ranked below 100 by meaning"
             : rank > CANDIDATES
-              ? "ranked 25-100 by meaning"
-              : "in top 24 by meaning, lost to result limit or index";
+              ? "ranked 51-100 by meaning"
+              : "in top 50 by meaning, lost to ranking or result limit";
       }
     });
   }
@@ -161,6 +165,8 @@ async function main() {
   const times = rows.map((r) => r.ms).sort((a, b) => a - b);
   const at = (p: number) => times[Math.min(times.length - 1, Math.floor(times.length * p))];
   console.log(`time per search (${CONCURRENCY} at once): median ${at(0.5)} ms, 95th percentile ${at(0.95)} ms`);
+  const weakened = rows.filter((r) => r.skipped?.length);
+  if (weakened.length) console.warn(`${weakened.length} searches ran without a model step:`, weakened.map((r) => `${r.id} ${r.skipped}`));
   if (explain) {
     const why: Record<string, number> = {};
     const byType: Record<string, Record<string, number>> = {};

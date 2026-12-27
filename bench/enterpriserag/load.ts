@@ -18,7 +18,7 @@ import { splitDocument, type IngestInput } from "../../src/lib/ai/ingest";
 import { EMBEDDING_DIMENSIONS, EMBEDDING_MODEL } from "../../src/lib/ai/provider";
 import { assertBudget, cost, record, spent } from "./spend";
 
-export const BENCH_ORG = { slug: "redwood-inference", name: "Redwood Inference" };
+export const BENCH_ORG = { slug: "redwood-inference", name: "Redwood Inference", oneLiner: "Runs AI models for other businesses" };
 const DOCS_PER_BATCH = 40;
 const WORKERS = 4;
 
@@ -148,7 +148,8 @@ async function main() {
   if (!url.includes("neon.tech")) throw new Error("bench:load only writes to Neon; check .env.neon.local");
   const sql = postgres(url.replace("-pooler.", "."), { max: WORKERS, onnotice: () => {} });
 
-  await sql`insert into organizations (name, slug) values (${BENCH_ORG.name}, ${BENCH_ORG.slug}) on conflict (slug) do nothing`;
+  await sql`insert into organizations (name, slug, one_liner) values (${BENCH_ORG.name}, ${BENCH_ORG.slug}, ${BENCH_ORG.oneLiner})
+    on conflict (slug) do update set one_liner = excluded.one_liner`;
   const [org] = await sql<{ id: string }[]>`select id from organizations where slug = ${BENCH_ORG.slug}`;
   const stored = new Set(
     (await sql<{ id: string }[]>`select metadata->>'benchId' as id from documents where org_id = ${org.id}`).map((r) => r.id)

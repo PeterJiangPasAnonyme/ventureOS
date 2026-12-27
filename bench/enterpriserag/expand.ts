@@ -16,13 +16,15 @@ import { createOpenAI } from "@ai-sdk/openai";
 import { generateObject } from "ai";
 import { z } from "zod";
 import { embedTexts } from "../../src/lib/ai/embeddings";
+import { RERANK_PROMPT, guessPrompt } from "../../src/lib/ai/search-assist";
 import { assertBudget, cost, record, spent } from "./spend";
 
 const MODEL = "gpt-5.4-mini";
 const DEPTH = 100;
-/** Passages the reranker reads, and how many of them it may return. */
+/** Same text as the organization's one-liner in load.ts. */
+const BENCH_ABOUT = "Runs AI models for other businesses";
+/** Passages the reranker reads. */
 const RERANK_FROM = 50;
-const KEEP = 15;
 const DATA = path.join(__dirname, "data");
 const args = process.argv.slice(2);
 const split = args.includes("--fresh") ? "fresh" : "dev";
@@ -66,21 +68,6 @@ Return:
 - keywords: 4 to 10 distinctive search words or short phrases, separated by spaces. No filler.
 - parts: only if the question needs facts likely to sit in different documents, one short search per fact (2 or 3). Otherwise an empty list.`;
 
-const DOCUMENT = `You help search the internal knowledge base of a company that runs AI models for other businesses. It holds chat threads, emails, documents, meeting transcripts, support and engineering tickets, sales records, and pull requests.
-
-The person asking often avoids the proper terms and describes things in roundabout words. Imagine the document that answers them, as the specialist who wrote it would have written it.
-
-Return:
-- title: the title that document would probably have.
-- excerpt: two to four sentences from it, on the point being asked about. Replace every roundabout description with the standard technical name, abbreviation, error code, or product term a specialist would use, even where the question did not. Keep the names, dates, numbers, and places given. Where the answer itself is unknown, leave it out instead of guessing.`;
-
-const RERANK = `You choose which passages to give a colleague who must answer a question using only what you hand them.
-
-Return the numbers of the most useful passages, best first, up to ${KEEP}.
-- A passage is useful if it states part of the answer, or clearly belongs to the document that does. Check the names, dates, systems, and numbers: many passages cover the same topic for a different customer, incident, or product, and those are not useful.
-- If the question needs several documents, include every one it needs, and both sides when documents disagree.
-- Do not return passages that only share the topic when better ones exist.`;
-
 async function rewrite(questions: Question[], sql: postgres.Sql, orgId: string, style: "rewrites" | "document") {
   const saved = load<{ queries: string[]; lists: Lists[]; ms: number }>(style);
   const todo = questions.filter((q) => !saved[q.id]).slice(0, limit);
@@ -93,7 +80,7 @@ async function rewrite(questions: Question[], sql: postgres.Sql, orgId: string, 
     const request = { model, providerOptions, maxRetries: 6, prompt: q.question };
     const answer =
       style === "document"
-        ? await generateObject({ ...request, system: DOCUMENT, schema: z.object({ title: z.string(), excerpt: z.string() }) })
+        ? await generateObject({ ...request, system: guessPrompt(BENCH_ABOUT), schema: z.object({ title: z.string(), excerpt: z.string() }) })
         : await generateObject({
             ...request,
             system: REWRITE,
@@ -159,7 +146,7 @@ async function rerank(questions: Question[], sql: postgres.Sql, mode: "single" |
       model,
       providerOptions,
       maxRetries: 6,
-      system: RERANK,
+      system: RERANK_PROMPT,
       prompt: `Question: ${q.question}\n\n${from.map((id, i) => `<passage number="${i + 1}">\n${text.get(id)}\n</passage>`).join("\n")}`,
       schema: z.object({ passages: z.array(z.number().int()) }),
     });

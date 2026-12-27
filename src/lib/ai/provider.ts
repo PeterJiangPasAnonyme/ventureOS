@@ -23,6 +23,13 @@ export function chatModel() {
   return openai(CHAT_MODEL);
 }
 
+/** Used inside search to guess and rerank; see search-assist.ts. */
+export const SEARCH_MODEL = process.env.OPENAI_SEARCH_MODEL || "gpt-5.4-mini";
+
+export function searchModel() {
+  return openai(SEARCH_MODEL);
+}
+
 export function embeddingModel() {
   return openai.embedding(EMBEDDING_MODEL);
 }
