@@ -1,6 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
 import { z } from "zod";
-import { requireOrg } from "@/lib/org";
+import { authorizeApi } from "@/lib/org";
 import { getDb } from "@/lib/db";
 import { tasks } from "@/lib/db/schema";
 import { desc, eq } from "drizzle-orm";
@@ -17,7 +17,9 @@ const createSchema = z.object({
 });
 
 export async function GET() {
-  const org = await requireOrg();
+  const access = await authorizeApi();
+  if (!access.ok) return access.response;
+  const { org } = access;
   const db = getDb();
   const rows = await db
     .select()
@@ -28,7 +30,9 @@ export async function GET() {
 }
 
 export async function POST(req: NextRequest) {
-  const org = await requireOrg();
+  const access = await authorizeApi();
+  if (!access.ok) return access.response;
+  const { org } = access;
   const body = createSchema.parse(await req.json());
   const db = getDb();
   const [row] = await db

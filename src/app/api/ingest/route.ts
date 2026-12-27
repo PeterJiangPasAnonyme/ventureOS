@@ -1,5 +1,5 @@
 import { NextRequest, NextResponse } from "next/server";
-import { requireOrg } from "@/lib/org";
+import { authorizeApi } from "@/lib/org";
 import { ingestDocument } from "@/lib/ai/ingest";
 import { docKindEnum } from "@/lib/db/schema";
 import type { Document, DocKind } from "@/lib/db/schema";
@@ -17,13 +17,9 @@ async function extractPdf(file: File): Promise<string> {
 }
 
 export async function POST(req: NextRequest) {
-  let org;
-  try {
-    org = await requireOrg();
-  } catch (err) {
-    const message = err instanceof Error ? err.message : "No organization";
-    return NextResponse.json({ error: message }, { status: 400 });
-  }
+  const access = await authorizeApi();
+  if (!access.ok) return access.response;
+  const { org } = access;
 
   const contentType = req.headers.get("content-type") || "";
 

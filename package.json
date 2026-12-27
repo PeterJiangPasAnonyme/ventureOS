@@ -13,6 +13,8 @@
     "db:migrate": "drizzle-kit migrate",
     "db:studio": "drizzle-kit studio",
     "db:seed": "node --env-file=.env.local --import tsx scripts/seed.ts",
+    "db:demo-member": "node --env-file=.env.local --import tsx scripts/ensure-demo-member.ts",
+    "test:access": "node --env-file=.env.local --import tsx scripts/test-access.ts",
     "eval": "node --env-file=.env.local --import tsx scripts/eval-app.ts"
   },
   "dependencies": {

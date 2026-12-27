@@ -2,6 +2,7 @@
  * Seeds the demo workspace as Ridgeline, from the messy files in eval/ridgeline.
  * Replaces the Northwind org. Run with: npm run db:seed
  */
+import { ensureDemoMember } from "../src/lib/demo";
 import * as dotenv from "dotenv";
 dotenv.config({ path: ".env.local" });
 dotenv.config({ path: ".env" });
@@ -236,6 +237,7 @@ async function main() {
     })
     .returning();
   console.log("  • org:", org.name);
+  await ensureDemoMember();
 
   const gl = xlsxSheets("finance/ridgeline-gl-2025Q4-2026Q3.xlsx");
   const users = xlsxSheets("data/users-export-2026-10-12.xlsx");

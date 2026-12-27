@@ -29,7 +29,7 @@ import { EMBEDDING_DIMENSIONS } from "../src/lib/ai/provider";
 import { buildTools } from "../src/lib/ai/tools";
 import { requiredLookup } from "../src/lib/ai/lookup";
 import { COPILOTS } from "../src/lib/constants";
-import { requireOrg } from "../src/lib/org";
+import { requireDemoOrg } from "../src/lib/demo";
 import type { CopilotType } from "../src/lib/db/schema";
 import { webSearch } from "../src/lib/integrations/tavily";
 
@@ -155,7 +155,7 @@ async function serverUp() {
 
 async function runAgentDirect(copilotType: string, input: string): Promise<AgentTrace> {
   const { runAgent: runAgentLoop } = await import("../src/lib/ai/orchestrator");
-  const org = await requireOrg();
+  const org = await requireDemoOrg();
   const events: Array<Record<string, unknown>> = [];
   for await (const event of runAgentLoop({
     org,
@@ -584,7 +584,7 @@ async function toolResult(orgId: string, name: string, args: Record<string, unkn
 async function main() {
   const suites: Suite[] = [];
   const db = getDb();
-  const org = await requireOrg();
+  const org = await requireDemoOrg();
   if (!(await serverUp())) {
     console.log(`Dev server not reachable at ${BASE}; copilots run in-process.`);
   }

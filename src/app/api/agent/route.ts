@@ -1,7 +1,6 @@
 import { NextRequest } from "next/server";
 import { z } from "zod";
-import { auth } from "@/lib/auth";
-import { requireOrg } from "@/lib/org";
+import { authorizeApi } from "@/lib/org";
 import { runAgent } from "@/lib/ai/orchestrator";
 import { copilotTypeEnum } from "@/lib/db/schema";
 
@@ -15,6 +14,10 @@ const bodySchema = z.object({
 });
 
 export async function POST(req: NextRequest) {
+  const access = await authorizeApi();
+  if (!access.ok) return access.response;
+  const { org, session } = access;
+
   let parsed;
   try {
     parsed = bodySchema.parse(await req.json());
@@ -25,19 +28,7 @@ export async function POST(req: NextRequest) {
     });
   }
 
-  let org;
-  try {
-    org = await requireOrg();
-  } catch (err) {
-    const message = err instanceof Error ? err.message : "No organization";
-    return new Response(JSON.stringify({ error: message }), {
-      status: 400,
-      headers: { "content-type": "application/json" },
-    });
-  }
-
-  const session = await auth();
-  const googleAccessToken = session?.accessToken;
+  const googleAccessToken = session.accessToken;
 
   const encoder = new TextEncoder();
   const stream = new ReadableStream<Uint8Array>({

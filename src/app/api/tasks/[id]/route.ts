@@ -1,6 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
 import { z } from "zod";
-import { requireOrg } from "@/lib/org";
+import { authorizeApi } from "@/lib/org";
 import { getDb } from "@/lib/db";
 import { tasks } from "@/lib/db/schema";
 import { and, eq } from "drizzle-orm";
@@ -18,7 +18,9 @@ export async function PATCH(
   req: NextRequest,
   { params }: { params: { id: string } }
 ) {
-  const org = await requireOrg();
+  const access = await authorizeApi();
+  if (!access.ok) return access.response;
+  const { org } = access;
   const body = patchSchema.parse(await req.json());
   const db = getDb();
   const [row] = await db
@@ -34,7 +36,9 @@ export async function DELETE(
   _req: NextRequest,
   { params }: { params: { id: string } }
 ) {
-  const org = await requireOrg();
+  const access = await authorizeApi();
+  if (!access.ok) return access.response;
+  const { org } = access;
   const db = getDb();
   await db
     .delete(tasks)

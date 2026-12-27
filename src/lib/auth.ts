@@ -1,6 +1,7 @@
 import NextAuth, { type DefaultSession } from "next-auth";
 import Google from "next-auth/providers/google";
 import Credentials from "next-auth/providers/credentials";
+import { DEMO_USER } from "@/lib/demo";
 
 /**
  * Auth.js (NextAuth v5) configuration.
@@ -39,7 +40,10 @@ const googleEnabled = Boolean(
 export const { handlers, auth, signIn, signOut } = NextAuth({
   session: { strategy: "jwt" },
   trustHost: true,
-  secret: process.env.AUTH_SECRET || "dev-insecure-secret-change-me",
+  // The fallback is public, so it must never sign production sessions.
+  secret:
+    process.env.AUTH_SECRET ||
+    (process.env.NODE_ENV === "production" ? undefined : "dev-insecure-secret-change-me"),
   pages: { signIn: "/login" },
   providers: [
     ...(googleEnabled
@@ -64,8 +68,7 @@ export const { handlers, auth, signIn, signOut } = NextAuth({
       async authorize() {
         return {
           id: "demo-user",
-          name: "Demo Founder",
-          email: "founder@ventureos.dev",
+          ...DEMO_USER,
           image: null,
         };
       },
