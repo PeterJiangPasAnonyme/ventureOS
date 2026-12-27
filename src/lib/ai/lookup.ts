@@ -52,8 +52,15 @@ export function decisionTopic(input: string): string | undefined {
   return undefined;
 }
 
-/** Document kinds that should be searched for this question. Ledger and datasets stay out. */
+/**
+ * Document kinds that should be searched for this question. Ledger and datasets stay out.
+ * A plain upload has no declared kind, so it could answer anything and is always searched.
+ */
 export function searchKinds(text: string): DocKind[] {
+  return [...declaredKinds(text), "upload"];
+}
+
+function declaredKinds(text: string): DocKind[] {
   const q = text.toLowerCase();
   if (/\bnotion\b/.test(q)) return ["scan"];
   if (

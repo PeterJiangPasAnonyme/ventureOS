@@ -16,6 +16,7 @@
     "db:demo-member": "node --env-file=.env.local --import tsx scripts/ensure-demo-member.ts",
     "bench:load": "node --env-file=.env.local --env-file=.env.neon.local --import tsx bench/enterpriserag/load.ts",
     "bench:verify": "node --env-file=.env.local --env-file=.env.neon.local --import tsx bench/enterpriserag/verify.ts",
+    "bench:search": "node --env-file=.env.local --env-file=.env.neon.local --import tsx bench/enterpriserag/search.ts",
     "test:access": "node --env-file=.env.local --import tsx scripts/test-access.ts",
     "eval": "node --env-file=.env.local --import tsx scripts/eval-app.ts"
   },

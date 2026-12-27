@@ -8,7 +8,7 @@ const PRICE: Record<string, { input: number; output: number }> = {
   "gpt-5.4-mini": { input: 0.75, output: 4.5 },
 };
 
-export const BUDGET_USD = Number(process.env.BENCH_BUDGET_USD ?? 18);
+export const BUDGET_USD = Number(process.env.BENCH_BUDGET_USD ?? 35);
 const LEDGER = path.join(__dirname, "data", "spend.jsonl");
 
 export function cost(model: string, input: number, output = 0): number {
