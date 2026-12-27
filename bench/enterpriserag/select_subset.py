@@ -18,6 +18,9 @@ DEV, TEST, DOCUMENTS = 60, 100, 5000
 # Second round, added before any tuning: more dev questions and documents. It only
 # ever adds, so the first round and the held-out test set stay exactly as drawn.
 MORE_DEV, ALL_DOCUMENTS = 90, 10000
+# Third round, drawn after search 2.0 was built: brings small categories up to 15 questions
+# that no version was tuned on. Kept as its own split so it can serve as a fair check first.
+PER_CATEGORY = 15
 
 
 def rows(path):
@@ -77,13 +80,26 @@ def main():
     docs = fill(docs | gold | hard, ALL_DOCUMENTS)
     assert not held_out & set(dev) and len(dev) == DEV + MORE_DEV
 
+    rng = random.Random(SEED + 1)
+    have = Counter(q["question_type"] for q in questions if q["question_id"] in set(dev))
+    fresh = []
+    for kind in sorted(have):
+        unused = sorted(q["question_id"] for q in questions
+                        if q["question_type"] == kind and q["question_id"] not in held_out | set(dev))
+        fresh += sorted(rng.sample(unused, min(len(unused), max(0, PER_CATEGORY - have[kind]))))
+    # Only questions with required documents can be scored on search, so only they add documents.
+    fresh_gold, fresh_hard = documents_for({q["question_id"] for q in questions
+                                            if q["question_id"] in set(fresh) and q["expected_doc_ids"]})
+    docs = docs | fresh_gold | fresh_hard
+
     out = Path(__file__).with_name("selection.json")
-    selection = {"seed": SEED, "dev": dev, "test": test, "documents": {d: index[d] for d in sorted(docs)}}
+    selection = {"seed": SEED, "dev": dev, "test": test, "fresh": fresh, "documents": {d: index[d] for d in sorted(docs)}}
     out.write_text(json.dumps(selection, indent=1) + "\n")
 
     kinds = {q["question_id"]: q["question_type"] for q in questions}
     print("dev ", dict(Counter(kinds[i] for i in dev)))
     print("test", dict(Counter(kinds[i] for i in test)))
+    print("fresh", dict(Counter(kinds[i] for i in fresh)))
     print(f"required {len(gold)}, hard distractors {len(hard)}, other {len(docs - gold - hard)}")
     print("sources", dict(Counter(path.split("/")[0] for path in selection["documents"].values())))
 

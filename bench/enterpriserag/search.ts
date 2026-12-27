@@ -1,8 +1,9 @@
 /**
  * Measures search alone: does retrieval return the documents each question needs?
  *
- *   npm run bench:search -- --name baseline            tuning questions
- *   npm run bench:search -- --name baseline --explain  why that saved run missed each document
+ *   npm run bench:search -- --name v2.0            tuning questions
+ *   npm run bench:search -- --name v2.0 --explain  why that saved run missed each document
+ *   npm run bench:search -- --name v2.0 --fresh    questions no version was tuned on
  *
  * The question itself is the only query, so no chat model is involved and runs are
  * comparable. In the app a model writes one to four queries instead.
@@ -13,7 +14,7 @@ import path from "path";
 import postgres from "postgres";
 import { embedTexts } from "../../src/lib/ai/embeddings";
 import { searchKinds } from "../../src/lib/ai/lookup";
-import { retrieveDetailed } from "../../src/lib/ai/retrieval";
+import { SEARCH_VERSION, retrieveDetailed } from "../../src/lib/ai/retrieval";
 import { assertBudget, cost, record } from "./spend";
 
 interface Question {
@@ -40,9 +41,9 @@ const DATA = path.join(__dirname, "data");
 
 const args = process.argv.slice(2);
 const name = args[args.indexOf("--name") + 1];
-if (!args.includes("--name") || !name || !/^[\w-]+$/.test(name)) throw new Error("Pass --name <run name>");
+if (!args.includes("--name") || !name || !/^[\w.-]+$/.test(name)) throw new Error("Pass --name <run name>");
 const explain = args.includes("--explain");
-const split = args.includes("--final") ? "test" : "dev";
+const split = args.includes("--final") ? "test" : args.includes("--fresh") ? "fresh" : "dev";
 
 async function inParallel<T, R>(items: T[], work: (item: T) => Promise<R>): Promise<R[]> {
   const out = new Array<R>(items.length);
@@ -170,7 +171,7 @@ async function main() {
       }
     console.log("missed documents by cause:", why, byType);
   }
-  fs.writeFileSync(out, JSON.stringify({ name, split, at: new Date().toISOString(), documents: docs.length, rows }, null, 1));
+  fs.writeFileSync(out, JSON.stringify({ name, version: SEARCH_VERSION, split, at: new Date().toISOString(), documents: docs.length, rows }, null, 1));
   console.log(`saved ${path.relative(process.cwd(), out)}`);
   await sql.end();
 }

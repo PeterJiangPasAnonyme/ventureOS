@@ -1,12 +1,15 @@
 """Replays ranking rules over saved candidates, so a trial takes seconds, not minutes.
 
 Run bench:collect first, then: python3 bench/enterpriserag/replay.py
-"+5/-1" means the change fixed five questions and broke one, compared with the row named in brackets.
+Add --fresh for the questions no version was tuned on.
+"+5/-1" means the version fixed five questions and broke one, compared with the row above.
 """
 import json
+import sys
 from pathlib import Path
 
-C = json.loads((Path(__file__).parent / "data/candidates.dev.json").read_text())["questions"]
+SPLIT = "fresh" if "--fresh" in sys.argv else "dev"
+C = json.loads((Path(__file__).parent / f"data/candidates.{SPLIT}.json").read_text())["questions"]
 
 
 def run(q,trim_first=False,cutoffs=True,limit=6,nv=24,nk=8,konly=3,vec='today',kw='keyword',cap=3,wk=1):
@@ -33,20 +36,18 @@ def report(name,cfg,prev=None):
     rec=sum(len(set(q['required'])&{r['doc'] for r in g})/len(q['required']) for q,g in zip(C,G))/len(C)
     t=lambda k:'%d/%d'%(sum(x for x,q in zip(w,C) if q['type']==k),sum(q['type']==k for q in C))
     fx=f"+{sum(a and not b for a,b in zip(w,prev))}/-{sum(b and not a for a,b in zip(w,prev))}" if prev else ''
-    print(f"{name:42} all {sum(w):3} {sum(w)/141:.1%} recall {rec:.1%} passages {sum(map(len,G))/141:4.1f} docs {sum(len({r['doc'] for r in g}) for g in G)/141:4.1f} {fx:8} basic {t('basic')} reworded {t('semantic')} project {t('project_related')} conflict {t('conflicting_info')} every {t('completeness')}")
+    print(f"{name:42} all {sum(w):3} {sum(w)/len(C):.1%} recall {rec:.1%} passages {sum(map(len,G))/len(C):4.1f} docs {sum(len({r['doc'] for r in g}) for g in G)/len(C):4.1f} {fx:8} basic {t('basic')} reworded {t('semantic')} project {t('project_related')} conflict {t('conflicting_info')} every {t('completeness')}")
     return w
+# Settings for each numbered version in VERSIONS.md.
+VERSIONS = {
+    "1.0": {},
+    "1.2": dict(trim_first=True),
+    "1.3": dict(trim_first=True, cutoffs=False),
+    "1.4": dict(trim_first=True, cutoffs=False, limit=15),
+    "2.0": dict(trim_first=True, cutoffs=False, limit=15, kw="bm25", nk=24, konly=24),
+}
+
 if __name__ == "__main__":
-    new = dict(trim_first=True, cutoffs=False)
-    a = report("1 original rules", {})
-    b = report("2 trim before the limit (1)", dict(trim_first=True), a)
-    c = report("3 no similarity cutoffs (2)", new, b)
-    for n in (10, 15, 20):
-        d = report(f"4 limit {n} (3)", dict(new, limit=n), c)
-        if n == 15:
-            e = d
-    bm = dict(new, kw="bm25", nk=24, konly=24)
-    for n in (10, 15, 20):
-        report(f"5 BM25, limit {n} (4, limit 15)", dict(bm, limit=n), e)
-    report("  meaning only, limit 15", dict(new, limit=15, nk=0))
-    report("  BM25 only, limit 15", dict(bm, limit=15, nv=1, wk=1000))
-    report("  one passage per document, limit 15", dict(bm, limit=15, cap=1))
+    prev = None
+    for version, settings in VERSIONS.items():
+        prev = report(f"{version} on {SPLIT}", settings, prev)

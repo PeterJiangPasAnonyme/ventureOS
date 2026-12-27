@@ -1,6 +1,7 @@
 /**
  * Saves the deep candidate lists behind each tuning question, so ranking rules can be
- * tried in seconds by replay.ts without searching again. Run with: npm run bench:collect
+ * tried in seconds by replay.py without searching again. Run with: npm run bench:collect
+ * Add -- --fresh for the questions no version was tuned on.
  */
 import fs from "fs";
 import path from "path";
@@ -9,6 +10,7 @@ import { embedTexts } from "../../src/lib/ai/embeddings";
 import { assertBudget, cost, record } from "./spend";
 
 const DATA = path.join(__dirname, "data");
+const SPLIT = process.argv.includes("--fresh") ? "fresh" : "dev";
 const DEPTH = 100;
 const CONCURRENCY = 4;
 
@@ -19,7 +21,7 @@ async function main() {
     (await sql<{ id: string; b: string }[]>`select id, metadata->>'benchId' b from documents where org_id = ${org.id}`).map((d) => [d.id, d.b])
   );
   const questions = fs
-    .readFileSync(path.join(DATA, "questions.dev.jsonl"), "utf8")
+    .readFileSync(path.join(DATA, `questions.${SPLIT}.jsonl`), "utf8")
     .split("\n")
     .filter(Boolean)
     .map((l) => JSON.parse(l) as { question_id: string; question_type: string; question: string; expected_doc_ids: string[] })
@@ -91,7 +93,7 @@ async function main() {
       }
     })
   );
-  fs.writeFileSync(path.join(DATA, "candidates.dev.json"), JSON.stringify({ chunks: total, questions: out }));
+  fs.writeFileSync(path.join(DATA, `candidates.${SPLIT}.json`), JSON.stringify({ chunks: total, questions: out }));
   console.log(`saved candidates for ${out.length} questions`);
   await sql.end();
 }

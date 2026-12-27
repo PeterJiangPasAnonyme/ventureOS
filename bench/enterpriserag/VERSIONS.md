@@ -1,0 +1,26 @@
+# Search versions
+
+The first digit changes when the search method changes; the second when only its rules or limits do.
+Scores are the share of questions for which search returned every needed document.
+
+| Version | What changed | 141 tuning questions, 10,000 documents |
+|---|---|---|
+| 0.0 | Starting point. Uploaded documents were never searched | 0.0% |
+| 1.0 | Uploads are searched. Meaning + unweighted keywords, two similarity cutoffs, 6 passages | 55.3% |
+| 1.1 | Stop adding every document from a date the question mentions | 55.3% |
+| 1.2 | Apply the per-document cap before the limit | 56.0% |
+| 1.3 | Remove both similarity cutoffs | 64.5% |
+| 1.4 | Return 15 passages instead of 6 | 70.9% |
+| **2.0** | BM25 keyword search, with 24 keyword candidates instead of 8 | **78.7%** |
+
+0.0, 1.0 and 2.0 were measured with the app's real search. 1.1 to 1.4 were replayed from saved candidates.
+
+## Check on questions no version was tuned on
+
+Version 2.0 was built before these 39 questions were drawn. They came with 641 more documents
+(10,641 in total), so the tuning questions were rerun on the same documents. 1.0 is replayed; 2.0 is a real run.
+
+| Questions | 1.0 | 2.0 |
+|---|---|---|
+| 39 new questions, none basic or reworded | 56.4% (22) | 69.2% (27) |
+| 141 tuning questions | 55.3% (78) | 78.0% (110) |

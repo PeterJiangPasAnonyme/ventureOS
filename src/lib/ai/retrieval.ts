@@ -39,6 +39,9 @@ export interface RetrieveOptions {
   question?: string;
 }
 
+/** Bump when ranking changes; history and scores are in bench/enterpriserag/VERSIONS.md. */
+export const SEARCH_VERSION = "2.0";
+
 /** How many passages each search method contributes per query. */
 const CANDIDATES = 24;
 const PER_DOCUMENT = 3;

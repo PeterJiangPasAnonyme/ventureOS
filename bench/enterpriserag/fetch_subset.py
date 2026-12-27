@@ -51,8 +51,8 @@ def main():
             out.write(json.dumps({"id": doc_id, "source": path.split("/")[0], "path": path, "doc": doc}, ensure_ascii=False) + "\n")
             count += 1
 
-    wanted = {**dict.fromkeys(selection["dev"], "dev"), **dict.fromkeys(selection["test"], "test")}
-    kept = {"dev": [], "test": []}
+    wanted = {i: split for split in ("dev", "test", "fresh") for i in selection[split]}
+    kept = {"dev": [], "test": [], "fresh": []}
     for line in (DATA / "repo" / "questions.jsonl").read_text(encoding="utf-8").splitlines():
         split = wanted.get(json.loads(line)["question_id"])
         if split:
@@ -61,7 +61,7 @@ def main():
         (DATA / f"questions.{split}.jsonl").write_text("\n".join(lines) + "\n", encoding="utf-8")
     shutil.copy(DATA / "repo" / EXTRAS[1], DATA / "employee_directory.yaml")
     shutil.rmtree(DATA / "repo")
-    print(f"{count} documents, {len(kept['dev'])} dev and {len(kept['test'])} test questions in {DATA}")
+    print(f"{count} documents, {len(kept['dev'])} dev, {len(kept['test'])} test and {len(kept['fresh'])} fresh questions in {DATA}")
 
 
 if __name__ == "__main__":
