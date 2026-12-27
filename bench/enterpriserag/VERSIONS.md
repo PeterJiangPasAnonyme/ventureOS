@@ -24,3 +24,19 @@ Version 2.0 was built before these 39 questions were drawn. They came with 641 m
 |---|---|---|
 | 39 new questions, none basic or reworded | 56.4% (22) | 69.2% (27) |
 | 141 tuning questions | 55.3% (78) | 78.0% (110) |
+
+## Trials that use a model (not in the app yet)
+
+All 180 questions (141 tuning and 39 newer), 10,641 documents, 15 passages, `gpt-5.4-mini`. Replayed from saved
+model answers with `replay_models.py`. "Weighted" follows the mix of question types in the full benchmark.
+
+| Version | What it adds to 2.0 | Found every document | Weighted | Fixed / broken vs 2.0 |
+|---|---|---|---|---|
+| 2.0 | | 76.1% (137) | 77.6% | |
+| 3.0 | Rephrase the question 2 to 5 ways | 77.8% (140) | 79.0% | 6 / 3 |
+| 3.1 | Rerank the top 50 passages | 81.7% (147) | 83.0% | 10 / 0 |
+| 3.2 | Guess the answering document and search with it | 78.3% (141) | 80.2% | 7 / 3 |
+| 4.0 | Rephrase, then rerank | 81.7% (147) | 82.6% | 11 / 1 |
+| **4.1** | **Guess the document, then rerank** | **85.6% (154)** | **87.2%** | **18 / 1** |
+
+The guess can contain invented facts. It is only used to search and must never reach the answer.
