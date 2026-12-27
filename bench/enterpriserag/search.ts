@@ -33,9 +33,8 @@ interface Outcome {
   why?: Record<string, string>;
 }
 
-/** Match CANDIDATES and SIMILARITY_GAP in retrieval.ts, for explaining misses. */
+/** Matches CANDIDATES in retrieval.ts, for explaining misses. */
 const CANDIDATES = 24;
-const SIMILARITY_GAP = 0.06;
 const CONCURRENCY = 4;
 const DATA = path.join(__dirname, "data");
 
@@ -128,29 +127,26 @@ async function main() {
       const kinds = searchKinds(questions[i].question) as string[];
       const missed = r.missed.map((d) => byBench.get(d)!);
       // Exact position of each document's closest chunk among every chunk, ignoring the index.
-      const ranks = await sql<{ id: string; rank: number; behind: number }[]>`
+      const ranks = await sql<{ id: string; rank: number }[]>`
         with d as materialized (
           select document_id, embedding <=> ${JSON.stringify(vectors[i])}::vector as dist
           from chunks where org_id = ${org.id}
         ), best as (
           select document_id, min(dist) dist from d where document_id in ${sql(missed.map((m) => m.id))} group by 1
         )
-        select b.document_id id, (select count(*)::int from d where d.dist < b.dist) + 1 as rank,
-               (b.dist - (select min(dist) from d))::float8 as behind
+        select b.document_id id, (select count(*)::int from d where d.dist < b.dist) + 1 as rank
         from best b`;
       const rankOf = new Map(ranks.map((x) => [x.id, x]));
       r.why = {};
       for (const m of missed) {
-        const { rank, behind } = rankOf.get(m.id)!;
+        const { rank } = rankOf.get(m.id)!;
         r.why[m.bench] = !kinds.includes(m.kind)
           ? "document type never searched"
           : rank > 100
             ? "ranked below 100 by meaning"
             : rank > CANDIDATES
               ? "ranked 25-100 by meaning"
-              : behind > SIMILARITY_GAP
-                ? "in top 24, cut by similarity gap"
-                : "in top 24, lost to result limit or index";
+              : "in top 24 by meaning, lost to result limit or index";
       }
     });
   }

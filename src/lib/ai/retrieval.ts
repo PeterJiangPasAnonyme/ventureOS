@@ -1,10 +1,10 @@
 import { getDb } from "@/lib/db";
 import { chunks, documents } from "@/lib/db/schema";
-import { and, asc, cosineDistance, desc, eq, inArray, sql } from "drizzle-orm";
+import { and, asc, cosineDistance, desc, eq, inArray, notInArray, sql, type SQL } from "drizzle-orm";
 import { embedTexts } from "./embeddings";
 import { formatDocDate } from "@/lib/utils";
 import type { DocKind } from "@/lib/db/schema";
-import { namedDates, searchKinds, titleHints } from "./lookup";
+import { searchKinds, titleHints } from "./lookup";
 
 export interface RetrievedChunk {
   chunkId: string;
@@ -20,7 +20,7 @@ export interface RetrievedChunk {
   similarity: number;
   matchedQuery: string;
   matchedBy: "vector" | "keyword" | "both";
-  /** Pulled in because the question named this date or file. */
+  /** Pulled in because the question named this file. */
   forced?: boolean;
 }
 
@@ -35,30 +35,24 @@ export interface RetrieveOptions {
   asOf?: Date;
   /** Restrict to these kinds. Ledger and dataset stay out unless listed. */
   kinds?: DocKind[];
-  /** Original founder question, used for kind filter and named-date coverage. */
+  /** Original founder question, used for kind filter and named-file coverage. */
   question?: string;
 }
 
-/** Chunks scoring below this cosine similarity are treated as irrelevant. */
-const MIN_SIMILARITY = 0.05;
-/** A vector hit is kept only if it is within this distance of the query's best hit. */
-const SIMILARITY_GAP = 0.06;
+/** How many passages each search method contributes per query. */
 const CANDIDATES = 24;
-const KEYWORD_CANDIDATES = 8;
-const PER_QUERY = 6;
 const PER_DOCUMENT = 3;
-const DEFAULT_K = 14;
+/**
+ * Passages returned in total. There is no similarity cutoff: "close to the best hit"
+ * punishes a question for having one strong match, which hid the second document of
+ * multi-document questions. Measured in bench/enterpriserag.
+ */
+const DEFAULT_K = 15;
 const RRF_K = 60;
-/** Every hit must reach this share of the best similarity across all queries. */
-const RELATIVE_FLOOR = (() => {
-  const raw = process.env["RETRIEVE_RELATIVE_FLOOR"];
-  const v = Number(raw);
-  return Number.isFinite(v) && v > 0 && v <= 1 ? v : 0.85;
-})();
-/** Terms in more than this share of chunks carry no signal for keyword search. */
+/** Terms in more than this share of chunks carry no signal for unweighted keyword search. */
 const COMMON_TERM_SHARE = 0.25;
-/** A term in at most this many chunks is rare enough to admit a keyword hit on its own. */
-const RARE_TERM_CHUNKS = 2;
+/** BM25 index, present only where the lakebase_text extension is (see drizzle/neon-bm25.sql). */
+const BM25_INDEX = "chunks_bm25_idx";
 const TERM_STATS_TTL_MS = 5 * 60 * 1000;
 
 
@@ -90,13 +84,8 @@ async function termStats(orgId: string): Promise<TermStats> {
   return stats;
 }
 
-interface KeywordQuery {
-  tsquery: string;
-  rare: string[];
-}
-
 /** Stemmed query terms, minus those common across the corpus, OR-ed together. */
-async function keywordQuery(orgId: string, q: string): Promise<KeywordQuery | null> {
+async function keywordQuery(orgId: string, q: string): Promise<string | null> {
   const db = getDb();
   const rows = await db.execute<{ lexeme: string }>(
     sql`select lexeme from unnest(to_tsvector('english', ${q}))`
@@ -108,13 +97,20 @@ async function keywordQuery(orgId: string, q: string): Promise<KeywordQuery | nu
   const stats = await termStats(orgId);
   const useful = lexemes.filter((l) => (stats.df.get(l) ?? 0) <= stats.chunks * COMMON_TERM_SHARE);
   if (!useful.length) return null;
-  return {
-    tsquery: useful.join(" | "),
-    rare: useful.filter((l) => {
-      const df = stats.df.get(l) ?? 0;
-      return df > 0 && df <= RARE_TERM_CHUNKS;
-    }),
-  };
+  return useful.join(" | ");
+}
+
+let bm25Ready: Promise<boolean> | undefined;
+/** Checked once per process; a failed check is retried on the next search. */
+function hasBm25(): Promise<boolean> {
+  bm25Ready ??= getDb()
+    .execute<{ ready: boolean }>(sql`select to_regclass(${BM25_INDEX}) is not null as ready`)
+    .then((rows) => Boolean(Array.from(rows as Iterable<{ ready: boolean }>)[0]?.ready))
+    .catch((err) => {
+      bm25Ready = undefined;
+      throw err;
+    });
+  return bm25Ready;
 }
 
 interface DocInfo {
@@ -168,8 +164,17 @@ async function eligibleDocuments(orgId: string, opts: RetrieveOptions) {
     (d) => opts.includeHistory || !d.series || newest.get(d.series)?.id === d.id
   );
   const byId = new Map(docs.map((d) => [d.id, d]));
+  const ids = eligible.map((d) => d.id);
+  const eligibleIds = new Set(ids);
+  const excluded = docs.filter((d) => !eligibleIds.has(d.id)).map((d) => d.id);
   return {
-    ids: eligible.map((d) => d.id),
+    ids,
+    /** The shorter way to say which documents to search; most searches exclude few or none. */
+    scope: !excluded.length
+      ? undefined
+      : excluded.length < ids.length
+        ? notInArray(chunks.documentId, excluded)
+        : inArray(chunks.documentId, ids),
     byId,
     isLatest: (d: DocInfo) => !d.series || latestOverall.get(d.series)?.id === d.id,
   };
@@ -183,98 +188,96 @@ interface Candidate {
   score: number;
   matchedQuery: string;
   matchedBy: "vector" | "keyword" | "both";
-  /** Matched a term that appears in only a couple of chunks. */
-  rareTerm: boolean;
+  /** Added because the question named the file, not because it ranked. */
+  forced?: boolean;
 }
 
 async function searchOne(
   orgId: string,
-  docIds: string[],
+  documentScope: SQL | undefined,
   query: string,
   embedding: number[]
 ): Promise<Candidate[]> {
   const db = getDb();
-  const scope = and(eq(chunks.orgId, orgId), inArray(chunks.documentId, docIds));
+  const scope = and(eq(chunks.orgId, orgId), documentScope);
   const distance = cosineDistance(chunks.embedding, embedding);
+  const fields = {
+    chunkId: chunks.id,
+    documentId: chunks.documentId,
+    content: chunks.content,
+    distance: sql<number>`${distance}`.as("distance"),
+  };
+  const words = sql`to_tsvector('english', ${chunks.content})`;
 
-  const vectorRows = await db
-    .select({
-      chunkId: chunks.id,
-      documentId: chunks.documentId,
-      content: chunks.content,
-      distance: sql<number>`${distance}`.as("distance"),
-    })
-    .from(chunks)
-    .where(scope)
-    .orderBy(asc(distance))
-    .limit(CANDIDATES);
-
-  const kw = await keywordQuery(orgId, query);
-  const rareQuery = kw?.rare.length ? kw.rare.join(" | ") : null;
-  const keywordRows = kw
-    ? await db
-        .select({
-          chunkId: chunks.id,
-          documentId: chunks.documentId,
-          content: chunks.content,
-          distance: sql<number>`${distance}`.as("distance"),
-          rank: sql<number>`ts_rank(to_tsvector('english', ${chunks.content}), to_tsquery('simple', ${kw.tsquery}))`.as("rank"),
-          rare: rareQuery
-            ? sql<boolean>`to_tsvector('english', ${chunks.content}) @@ to_tsquery('simple', ${rareQuery})`.as("rare")
-            : sql<boolean>`false`.as("rare"),
-        })
-        .from(chunks)
-        .where(and(scope, sql`to_tsvector('english', ${chunks.content}) @@ to_tsquery('simple', ${kw.tsquery})`))
-        .orderBy(desc(sql`rank`))
-        .limit(KEYWORD_CANDIDATES)
-    : [];
-
-  const best = vectorRows.length ? 1 - Number(vectorRows[0].distance) : 0;
-  const merged = new Map<string, Candidate>();
-
-  vectorRows.forEach((row, rank) => {
-    const similarity = 1 - Number(row.distance);
-    if (similarity < MIN_SIMILARITY || similarity < best - SIMILARITY_GAP) return;
-    merged.set(row.chunkId, {
-      chunkId: row.chunkId,
-      documentId: row.documentId,
-      content: row.content,
-      similarity,
-      score: 1 / (RRF_K + rank),
-      matchedQuery: query,
-      matchedBy: "vector",
-      rareTerm: false,
-    });
+  const vectorSearch = db.transaction(async (tx) => {
+    // The index is shared by every org. Keep scanning until enough rows pass the filter.
+    await tx.execute(sql`set local hnsw.iterative_scan = strict_order`);
+    return tx.select(fields).from(chunks).where(scope).orderBy(asc(distance)).limit(CANDIDATES);
   });
 
-  keywordRows.forEach((row, rank) => {
-    const prior = merged.get(row.chunkId);
-    if (prior) {
-      prior.score += 1 / (RRF_K + rank);
-      prior.matchedBy = "both";
-      prior.rareTerm = Boolean(row.rare);
-      return;
+  const keywordSearch = (async () => {
+    if (await hasBm25()) {
+      const score = sql`${words} <@> to_bm25query(to_tsvector('english', ${query}), ${BM25_INDEX})`;
+      return db.transaction(async (tx) => {
+        // Apply the org filter before ranking, or a small org could be crowded out.
+        await tx.execute(sql`set local lakebase_bm25.prefilter = on`);
+        return tx
+          .select({ ...fields, score: sql<number>`${score}`.as("score") })
+          .from(chunks)
+          .where(scope)
+          .orderBy(asc(score))
+          .limit(CANDIDATES);
+      });
     }
-    // A keyword-only hit has to be among the top few matches to count.
-    if (rank >= 3) return;
-    merged.set(row.chunkId, {
-      chunkId: row.chunkId,
-      documentId: row.documentId,
-      content: row.content,
-      similarity: 1 - Number(row.distance),
-      score: 1 / (RRF_K + rank),
-      matchedQuery: query,
-      matchedBy: "keyword",
-      rareTerm: Boolean(row.rare),
-    });
-  });
+    const tsquery = await keywordQuery(orgId, query);
+    if (!tsquery) return [];
+    return db
+      .select(fields)
+      .from(chunks)
+      .where(and(scope, sql`${words} @@ to_tsquery('simple', ${tsquery})`))
+      .orderBy(desc(sql`ts_rank(${words}, to_tsquery('simple', ${tsquery}))`))
+      .limit(CANDIDATES);
+  })();
 
-  return Array.from(merged.values()).sort((a, b) => b.score - a.score).slice(0, PER_QUERY);
+  const [vectorRows, keywordRows] = await Promise.all([vectorSearch, keywordSearch]);
+  return fuse(query, vectorRows, keywordRows);
 }
 
-function dayKey(d: Date | null): string | null {
-  if (!d) return null;
-  return d.toISOString().slice(0, 10);
+interface Row {
+  chunkId: string;
+  documentId: string;
+  content: string;
+  distance: number;
+}
+
+/**
+ * Reciprocal rank fusion. The two methods score on different scales, so only positions
+ * are combined; a passage found by both adds its points from each.
+ */
+function fuse(query: string, vectorRows: Row[], keywordRows: Row[]): Candidate[] {
+  const merged = new Map<string, Candidate>();
+  const add = (rows: Row[], matchedBy: "vector" | "keyword") =>
+    rows.forEach((row, rank) => {
+      const points = 1 / (RRF_K + rank);
+      const prior = merged.get(row.chunkId);
+      if (prior) {
+        prior.score += points;
+        prior.matchedBy = "both";
+        return;
+      }
+      merged.set(row.chunkId, {
+        chunkId: row.chunkId,
+        documentId: row.documentId,
+        content: row.content,
+        similarity: 1 - Number(row.distance),
+        score: points,
+        matchedQuery: query,
+        matchedBy,
+      });
+    });
+  add(vectorRows, "vector");
+  add(keywordRows, "keyword");
+  return Array.from(merged.values()).sort((a, b) => b.score - a.score);
 }
 
 /** Pull one chunk from each file the question named, even when similarity is low. */
@@ -288,12 +291,11 @@ async function coverNamed(
   queries: string[]
 ): Promise<Array<{ documentTitle: string; dated: string; reason: string }>> {
   const blob = [question, ...queries].join(" ");
-  const days = new Set(namedDates(blob));
   const hints = titleHints(blob);
+  if (!hints.length) return [];
+  const eligible = new Set(eligibleIds);
   const wanted = Array.from(byId.values()).filter((d) => {
-    if (!eligibleIds.includes(d.id)) return false;
-    const day = dayKey(d.docDate);
-    if (day && days.has(day)) return true;
+    if (!eligible.has(d.id)) return false;
     return hints.some((h) => d.title.toLowerCase().includes(h.toLowerCase().slice(0, 12)));
   });
   const db = getDb();
@@ -324,7 +326,7 @@ async function coverNamed(
       score: 0,
       matchedQuery: question || queries[0] || "",
       matchedBy: "keyword",
-      rareTerm: true,
+      forced: true,
     });
     perDoc.set(doc.id, 1);
     if (!mentions) {
@@ -339,12 +341,10 @@ async function coverNamed(
 }
 
 /**
- * Hybrid search over the org's knowledge base. Each query runs a pgvector
- * cosine search and a Postgres full-text search over the query's less common
- * terms; the two rankings are fused, and vector hits far below the query's best
- * hit are dropped. Across queries, a hit must reach a share of the overall best
- * similarity unless it matched a rare term. Results are merged with a
- * per-document cap. By default only the newest
+ * Hybrid search over the org's knowledge base. Each query runs a pgvector cosine
+ * search and a keyword search (BM25 where available), and the two rankings are fused
+ * by position. Queries take turns adding their next best passage, skipping documents
+ * that already have enough, until the limit is reached. By default only the newest
  * document in each series is searched.
  */
 export interface RetrieveResult {
@@ -361,15 +361,11 @@ export async function retrieveDetailed(
   const queries = opts.queries.map((q) => q.trim()).filter(Boolean).slice(0, 6);
   if (!queries.length) return { chunks: [], silent: [] };
 
-  const { ids, byId, isLatest } = await eligibleDocuments(orgId, opts);
+  const { ids, scope, byId, isLatest } = await eligibleDocuments(orgId, opts);
   if (!ids.length) return { chunks: [], silent: [] };
 
   const embeddings = await embedTexts(queries);
-  const searched = await Promise.all(queries.map((q, i) => searchOne(orgId, ids, q, embeddings[i])));
-  const globalBest = Math.max(0, ...searched.flat().map((c) => c.similarity));
-  const perQuery = searched.map((results) =>
-    results.filter((c) => c.rareTerm || c.similarity >= globalBest * RELATIVE_FLOOR)
-  );
+  const perQuery = await Promise.all(queries.map((q, i) => searchOne(orgId, scope, q, embeddings[i])));
 
   const picked = new Map<string, Candidate>();
   const perDoc = new Map<string, number>();
@@ -387,7 +383,6 @@ export async function retrieveDetailed(
     }
   }
 
-  const forcedIds = new Set<string>();
   const silent = await coverNamed(
     orgId,
     ids,
@@ -397,9 +392,6 @@ export async function retrieveDetailed(
     opts.question ?? "",
     queries
   );
-  for (const [id, c] of Array.from(picked.entries())) {
-    if (c.score === 0 && c.rareTerm) forcedIds.add(id);
-  }
 
   const chunks = Array.from(picked.values()).map((c) => {
     const doc = byId.get(c.documentId)!;
@@ -416,7 +408,7 @@ export async function retrieveDetailed(
       similarity: c.similarity,
       matchedQuery: c.matchedQuery,
       matchedBy: c.matchedBy,
-      forced: forcedIds.has(c.chunkId),
+      forced: Boolean(c.forced),
     };
   });
   return { chunks, silent };

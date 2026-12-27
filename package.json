@@ -14,9 +14,11 @@
     "db:studio": "drizzle-kit studio",
     "db:seed": "node --env-file=.env.local --import tsx scripts/seed.ts",
     "db:demo-member": "node --env-file=.env.local --import tsx scripts/ensure-demo-member.ts",
+    "db:bm25": "node --env-file=.env.local --env-file=.env.neon.local --import tsx scripts/add-bm25.ts",
     "bench:load": "node --env-file=.env.local --env-file=.env.neon.local --import tsx bench/enterpriserag/load.ts",
     "bench:verify": "node --env-file=.env.local --env-file=.env.neon.local --import tsx bench/enterpriserag/verify.ts",
     "bench:search": "node --env-file=.env.local --env-file=.env.neon.local --import tsx bench/enterpriserag/search.ts",
+    "bench:collect": "node --env-file=.env.local --env-file=.env.neon.local --import tsx bench/enterpriserag/collect.ts",
     "test:access": "node --env-file=.env.local --import tsx scripts/test-access.ts",
     "eval": "node --env-file=.env.local --import tsx scripts/eval-app.ts"
   },
