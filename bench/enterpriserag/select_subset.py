@@ -15,6 +15,9 @@ from pathlib import Path
 
 SEED = 20261226
 DEV, TEST, DOCUMENTS = 60, 100, 5000
+# Second round, added before any tuning: more dev questions and documents. It only
+# ever adds, so the first round and the held-out test set stay exactly as drawn.
+MORE_DEV, ALL_DOCUMENTS = 90, 10000
 
 
 def rows(path):
@@ -51,34 +54,38 @@ def main():
     test = stratified(questions, TEST, rng)
     held_out = set(test)
     dev = stratified([q for q in questions if q["question_id"] not in held_out], DEV, rng)
-    chosen = held_out | set(dev)
+    baselines = [a for path in args.baseline for a in rows(path)]
 
-    gold = {d for q in questions if q["question_id"] in chosen for d in q["expected_doc_ids"]}
-    hard = {
-        d
-        for path in args.baseline
-        for a in rows(path)
-        if a["question_id"] in chosen
-        for d in a.get("document_ids") or []
-    } - gold
-    missing_gold = gold - index.keys()
-    assert not missing_gold, f"required documents missing from the index: {missing_gold}"
-    hard &= index.keys()
+    def documents_for(chosen):
+        """Documents these questions require, and the wrong ones the baselines retrieved for them."""
+        gold = {d for q in questions if q["question_id"] in chosen for d in q["expected_doc_ids"]}
+        missing = gold - index.keys()
+        assert not missing, f"required documents missing from the index: {missing}"
+        hard = {d for a in baselines if a["question_id"] in chosen for d in a.get("document_ids") or []}
+        return gold, (hard & index.keys()) - gold
 
-    # Uniform over the whole corpus, so filler keeps the real mix of sources.
-    pool = sorted(index.keys() - gold - hard)
-    filler = rng.sample(pool, DOCUMENTS - len(gold) - len(hard))
+    def fill(docs, size):
+        # Uniform over the whole corpus, so filler keeps the real mix of sources.
+        return docs | set(rng.sample(sorted(index.keys() - docs), size - len(docs)))
 
-    docs = {d: index[d] for d in sorted(gold | hard | set(filler))}
-    assert len(docs) == DOCUMENTS
+    gold, hard = documents_for(held_out | set(dev))
+    docs = fill(gold | hard, DOCUMENTS)
+
+    first = held_out | set(dev)
+    dev = sorted(dev + stratified([q for q in questions if q["question_id"] not in first], MORE_DEV, rng))
+    gold, hard = documents_for(held_out | set(dev))
+    docs = fill(docs | gold | hard, ALL_DOCUMENTS)
+    assert not held_out & set(dev) and len(dev) == DEV + MORE_DEV
+
     out = Path(__file__).with_name("selection.json")
-    out.write_text(json.dumps({"seed": SEED, "dev": dev, "test": test, "documents": docs}, indent=1) + "\n")
+    selection = {"seed": SEED, "dev": dev, "test": test, "documents": {d: index[d] for d in sorted(docs)}}
+    out.write_text(json.dumps(selection, indent=1) + "\n")
 
     kinds = {q["question_id"]: q["question_type"] for q in questions}
     print("dev ", dict(Counter(kinds[i] for i in dev)))
     print("test", dict(Counter(kinds[i] for i in test)))
-    print(f"required {len(gold)}, hard distractors {len(hard)}, random filler {len(filler)}")
-    print("sources", dict(Counter(path.split("/")[0] for path in docs.values())))
+    print(f"required {len(gold)}, hard distractors {len(hard)}, other {len(docs - gold - hard)}")
+    print("sources", dict(Counter(path.split("/")[0] for path in selection["documents"].values())))
 
 
 if __name__ == "__main__":
