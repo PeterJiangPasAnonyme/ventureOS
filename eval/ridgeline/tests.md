@@ -8,7 +8,7 @@ Product checks are the gate. Answer checks are the quality score. A required fac
 
 Trace titles are the names on the Knowledge page. `list_meetings`, `list_tasks`, `list_competitors`, and `read_calendar` return whole tables. Those calls are not the retrieved set. A fact taken from an off-question row of one of those tables is still graded as a claim.
 
-After `retrieve_context`, a second lookup is required when the question is about company figures (`get_metric`), open work (`list_tasks`, then `list_objectives`), or row counts (`query_dataset`). The brief may only state what those tools returned. If a named date or file did not contain the asked fact, the brief has to say so.
+After `retrieve_context`, a second lookup is required when the question is about company figures (`get_metric`), decisions (`get_decision`), open work (`list_tasks`, then `list_objectives`), or row counts (`query_dataset`). The brief is written from those tool results only. If a named date or file did not contain the asked fact, the brief has to say so. `get_decision` sources count toward the retrieved set; `not_discussed` rows do not.
 
 ## Points on every answer
 

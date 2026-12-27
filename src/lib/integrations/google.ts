@@ -1,5 +1,3 @@
-import { google } from "googleapis";
-
 export interface EmailSummary {
   id: string;
   from: string;
@@ -17,7 +15,15 @@ export interface CalendarEventSummary {
   location?: string;
 }
 
-function oauthClient(accessToken: string) {
+/** googleapis probes the GCP metadata server at import and can hang offline. */
+async function googleApi() {
+  process.env.METADATA_SERVER_DETECTION = "none";
+  const { google } = await import("googleapis");
+  return google;
+}
+
+async function oauthClient(accessToken: string) {
+  const google = await googleApi();
   const client = new google.auth.OAuth2();
   client.setCredentials({ access_token: accessToken });
   return client;
@@ -28,7 +34,8 @@ export async function listRecentEmails(
   accessToken: string,
   max = 8
 ): Promise<EmailSummary[]> {
-  const gmail = google.gmail({ version: "v1", auth: oauthClient(accessToken) });
+  const google = await googleApi();
+  const gmail = google.gmail({ version: "v1", auth: await oauthClient(accessToken) });
   const list = await gmail.users.messages.list({
     userId: "me",
     maxResults: max,
@@ -64,9 +71,10 @@ export async function listUpcomingEvents(
   accessToken: string,
   max = 8
 ): Promise<CalendarEventSummary[]> {
+  const google = await googleApi();
   const calendar = google.calendar({
     version: "v3",
-    auth: oauthClient(accessToken),
+    auth: await oauthClient(accessToken),
   });
   const res = await calendar.events.list({
     calendarId: "primary",

@@ -66,6 +66,7 @@ export const COPILOTS: Record<Exclude<CopilotType, "general">, CopilotMeta> = {
     icon: "NotebookPen",
     tools: [
       "retrieve_context",
+      "get_decision",
       "list_meetings",
       "create_task",
       "save_memory",

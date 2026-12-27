@@ -8,7 +8,8 @@ import { buildTools } from "./tools";
 import { systemPromptFor } from "./prompts";
 import { copilotByType } from "@/lib/constants";
 import { retrieveContext } from "./retrieval";
-import { followOnLookup, requiredLookup, type RequiredLookup } from "./lookup";
+import { decisionTopic, followOnLookup, requiredLookup, type RequiredLookup } from "./lookup";
+import { compactEvidence, EVIDENCE_WRITE } from "./evidence";
 
 export interface RunAgentArgs {
   org: Organization;
@@ -34,28 +35,45 @@ export type AgentEvent =
   | { type: "error"; message: string };
 
 const MAX_STEPS = 6;
-const GENERAL_TOOLS = ["retrieve_context", "get_metric", "query_dataset"];
+const GENERAL_TOOLS = ["retrieve_context", "get_metric", "get_decision", "query_dataset"];
 
 /** First get_metric call on a figures question is the ledger snapshot, not one claim. */
 function forceFirstLookup<T extends Record<string, { execute?: (...a: never[]) => unknown }>>(
   tools: T,
-  lookup: RequiredLookup | null
+  lookup: RequiredLookup | null,
+  question: string
 ): T {
-  if (lookup !== "get_metric") return tools;
-  const inner = tools.get_metric;
-  if (!inner?.execute) return tools;
-  let first = true;
-  return {
-    ...tools,
-    get_metric: {
-      ...inner,
-      execute: ((args: Record<string, unknown>, opts: never) => {
-        const input = first ? { include_claims: false } : args;
-        first = false;
-        return inner.execute!(input as never, opts);
-      }) as T["get_metric"]["execute"],
-    },
-  };
+  if (lookup === "get_metric" && tools.get_metric?.execute) {
+    const inner = tools.get_metric;
+    let first = true;
+    return {
+      ...tools,
+      get_metric: {
+        ...inner,
+        execute: ((args: Record<string, unknown>, opts: never) => {
+          const input = first ? { include_claims: false } : args;
+          first = false;
+          return inner.execute!(input as never, opts);
+        }) as T["get_metric"]["execute"],
+      },
+    };
+  }
+  if (lookup === "get_decision" && tools.get_decision?.execute) {
+    const inner = tools.get_decision;
+    let first = true;
+    return {
+      ...tools,
+      get_decision: {
+        ...inner,
+        execute: ((args: Record<string, unknown>, opts: never) => {
+          const input = first ? { topic: decisionTopic(question) } : args;
+          first = false;
+          return inner.execute!(input as never, opts);
+        }) as T["get_decision"]["execute"],
+      },
+    };
+  }
+  return tools;
 }
 
 async function persistStep(
@@ -132,10 +150,15 @@ async function* realRun(
   const system = systemPromptFor(args.copilotType, args.org, lookup);
   const tools = forceFirstLookup(
     buildTools(
-      { orgId: args.org.id, googleAccessToken: args.googleAccessToken },
+      {
+        orgId: args.org.id,
+        question: args.input,
+        googleAccessToken: args.googleAccessToken,
+      },
       allowedTools
     ),
-    lookup
+    lookup,
+    args.input
   );
 
   // 1) Explicit planning step for a transparent trace.
@@ -186,6 +209,7 @@ async function* realRun(
     },
   });
 
+  const observations: Array<{ tool: string; result: unknown }> = [];
   let brief = "";
   for await (const part of result.fullStream) {
     switch (part.type) {
@@ -209,6 +233,7 @@ async function* realRun(
         break;
       }
       case "tool-result": {
+        observations.push({ tool: part.toolName, result: part.output });
         const step = {
           order: nextOrder(),
           type: "observation" as const,
@@ -225,11 +250,9 @@ async function* realRun(
         yield { type: "step", step };
         break;
       }
-      case "text-delta": {
-        brief += part.text;
-        yield { type: "token", text: part.text };
+      case "text-delta":
+        // First-pass prose is discarded; the evidence write is the brief.
         break;
-      }
       case "tool-error": {
         const err = (part as { error?: unknown }).error;
         throw err instanceof Error ? err : new Error(String(err));
@@ -239,11 +262,27 @@ async function* realRun(
     }
   }
 
+  const pack = compactEvidence(observations);
+  const written = await generateText({
+    model: chatModel(),
+    system: `${system}\n\n${EVIDENCE_WRITE}`,
+    prompt: [
+      `Request: ${args.input}`,
+      "",
+      "Evidence (the only material you may use):",
+      JSON.stringify(pack, null, 2),
+    ].join("\n"),
+  });
+  brief = written.text.trim();
+  for (const token of brief.match(/\S+\s*/g) ?? [brief]) {
+    yield { type: "token", text: token };
+  }
+
   const finalStep = {
     order: nextOrder(),
     type: "final" as const,
     title: "Synthesized brief",
-    payload: { chars: brief.length },
+    payload: { chars: brief.length, evidenceKeys: Object.keys(pack) },
   };
   await persistStep(
     runId,

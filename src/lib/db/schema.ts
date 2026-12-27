@@ -75,6 +75,12 @@ export const docKindEnum = pgEnum("doc_kind", [
 
 export const metricKindEnum = pgEnum("metric_kind", ["record", "claim"]);
 
+export const decisionStatusEnum = pgEnum("decision_status", [
+  "decided",
+  "not_decided",
+  "not_discussed",
+]);
+
 export const memoryTypeEnum = pgEnum("memory_type", [
   "fact",
   "follow_up",
@@ -207,6 +213,27 @@ export const metrics = pgTable(
   },
   (t) => ({
     orgIdx: index("metrics_org_idx").on(t.orgId),
+  })
+);
+
+/** Decisions and explicit non-decisions extracted from notes and calls. */
+export const decisions = pgTable(
+  "decisions",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    orgId: uuid("org_id")
+      .notNull()
+      .references(() => organizations.id, { onDelete: "cascade" }),
+    documentId: uuid("document_id")
+      .notNull()
+      .references(() => documents.id, { onDelete: "cascade" }),
+    topic: text("topic").notNull(),
+    status: decisionStatusEnum("status").notNull(),
+    quote: text("quote").notNull(),
+    createdAt: timestamp("created_at").notNull().defaultNow(),
+  },
+  (t) => ({
+    orgIdx: index("decisions_org_idx").on(t.orgId),
   })
 );
 
@@ -460,6 +487,7 @@ export type Organization = typeof organizations.$inferSelect;
 export type Document = typeof documents.$inferSelect;
 export type Chunk = typeof chunks.$inferSelect;
 export type Metric = typeof metrics.$inferSelect;
+export type Decision = typeof decisions.$inferSelect;
 export type DocKind = (typeof docKindEnum.enumValues)[number];
 export type Competitor = typeof competitors.$inferSelect;
 export type MarketNote = typeof marketNotes.$inferSelect;

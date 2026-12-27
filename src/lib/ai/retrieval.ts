@@ -4,6 +4,7 @@ import { and, asc, cosineDistance, desc, eq, inArray, sql } from "drizzle-orm";
 import { embedTexts } from "./embeddings";
 import { formatDocDate } from "@/lib/utils";
 import type { DocKind } from "@/lib/db/schema";
+import { namedDates, searchKinds, titleHints } from "./lookup";
 
 export interface RetrievedChunk {
   chunkId: string;
@@ -19,6 +20,8 @@ export interface RetrievedChunk {
   similarity: number;
   matchedQuery: string;
   matchedBy: "vector" | "keyword" | "both";
+  /** Pulled in because the question named this date or file. */
+  forced?: boolean;
 }
 
 export interface RetrieveOptions {
@@ -30,6 +33,10 @@ export interface RetrieveOptions {
   includeHistory?: boolean;
   /** Only documents dated on or before this; newest version as of then. */
   asOf?: Date;
+  /** Restrict to these kinds. Ledger and dataset stay out unless listed. */
+  kinds?: DocKind[];
+  /** Original founder question, used for kind filter and named-date coverage. */
+  question?: string;
 }
 
 /** Chunks scoring below this cosine similarity are treated as irrelevant. */
@@ -43,7 +50,11 @@ const PER_DOCUMENT = 3;
 const DEFAULT_K = 14;
 const RRF_K = 60;
 /** Every hit must reach this share of the best similarity across all queries. */
-const RELATIVE_FLOOR = 0.85;
+const RELATIVE_FLOOR = (() => {
+  const raw = process.env["RETRIEVE_RELATIVE_FLOOR"];
+  const v = Number(raw);
+  return Number.isFinite(v) && v > 0 && v <= 1 ? v : 0.85;
+})();
 /** Terms in more than this share of chunks carry no signal for keyword search. */
 const COMMON_TERM_SHARE = 0.25;
 /** A term in at most this many chunks is rare enough to admit a keyword hit on its own. */
@@ -133,7 +144,12 @@ async function eligibleDocuments(orgId: string, opts: RetrieveOptions) {
     .where(eq(documents.orgId, orgId));
 
   const asOf = opts.asOf?.getTime();
-  const inWindow = docs.filter((d) => asOf === undefined || !d.docDate || d.docDate.getTime() <= asOf);
+  const kinds = opts.kinds ?? searchKinds([opts.question, ...opts.queries].filter(Boolean).join(" "));
+  const inWindow = docs.filter((d) => {
+    if (asOf !== undefined && d.docDate && d.docDate.getTime() > asOf) return false;
+    if (kinds.length && !kinds.includes(d.docKind)) return false;
+    return true;
+  });
 
   const newest = new Map<string, DocInfo>();
   for (const d of inWindow) {
@@ -256,6 +272,72 @@ async function searchOne(
   return Array.from(merged.values()).sort((a, b) => b.score - a.score).slice(0, PER_QUERY);
 }
 
+function dayKey(d: Date | null): string | null {
+  if (!d) return null;
+  return d.toISOString().slice(0, 10);
+}
+
+/** Pull one chunk from each file the question named, even when similarity is low. */
+async function coverNamed(
+  orgId: string,
+  eligibleIds: string[],
+  byId: Map<string, DocInfo>,
+  picked: Map<string, Candidate>,
+  perDoc: Map<string, number>,
+  question: string,
+  queries: string[]
+): Promise<Array<{ documentTitle: string; dated: string; reason: string }>> {
+  const blob = [question, ...queries].join(" ");
+  const days = new Set(namedDates(blob));
+  const hints = titleHints(blob);
+  const wanted = Array.from(byId.values()).filter((d) => {
+    if (!eligibleIds.includes(d.id)) return false;
+    const day = dayKey(d.docDate);
+    if (day && days.has(day)) return true;
+    return hints.some((h) => d.title.toLowerCase().includes(h.toLowerCase().slice(0, 12)));
+  });
+  const db = getDb();
+  const silent: Array<{ documentTitle: string; dated: string; reason: string }> = [];
+  const terms = blob.toLowerCase().replace(/[^a-z0-9\s]/g, " ").split(/\s+/).filter((t) => t.length > 3);
+
+  for (const doc of wanted) {
+    if ((perDoc.get(doc.id) ?? 0) > 0) continue;
+    const rows = await db
+      .select({
+        chunkId: chunks.id,
+        documentId: chunks.documentId,
+        content: chunks.content,
+      })
+      .from(chunks)
+      .where(and(eq(chunks.orgId, orgId), eq(chunks.documentId, doc.id)))
+      .orderBy(asc(chunks.chunkIndex))
+      .limit(4);
+    if (!rows.length) continue;
+    const hit =
+      rows.find((r) => terms.some((t) => r.content.toLowerCase().includes(t))) ?? rows[0];
+    const mentions = terms.some((t) => hit.content.toLowerCase().includes(t));
+    picked.set(hit.chunkId, {
+      chunkId: hit.chunkId,
+      documentId: doc.id,
+      content: hit.content,
+      similarity: mentions ? 0.2 : 0,
+      score: 0,
+      matchedQuery: question || queries[0] || "",
+      matchedBy: "keyword",
+      rareTerm: true,
+    });
+    perDoc.set(doc.id, 1);
+    if (!mentions) {
+      silent.push({
+        documentTitle: doc.title,
+        dated: formatDocDate(doc.docDate, doc.datePrecision),
+        reason: "This file was opened because the question named it. It does not contain the asked terms.",
+      });
+    }
+  }
+  return silent;
+}
+
 /**
  * Hybrid search over the org's knowledge base. Each query runs a pgvector
  * cosine search and a Postgres full-text search over the query's less common
@@ -265,17 +347,22 @@ async function searchOne(
  * per-document cap. By default only the newest
  * document in each series is searched.
  */
-export async function retrieveContext(
+export interface RetrieveResult {
+  chunks: RetrievedChunk[];
+  silent: Array<{ documentTitle: string; dated: string; reason: string }>;
+}
+
+export async function retrieveDetailed(
   orgId: string,
   input: string | RetrieveOptions,
   k?: number
-): Promise<RetrievedChunk[]> {
+): Promise<RetrieveResult> {
   const opts: RetrieveOptions = typeof input === "string" ? { queries: [input], k } : input;
   const queries = opts.queries.map((q) => q.trim()).filter(Boolean).slice(0, 6);
-  if (!queries.length) return [];
+  if (!queries.length) return { chunks: [], silent: [] };
 
   const { ids, byId, isLatest } = await eligibleDocuments(orgId, opts);
-  if (!ids.length) return [];
+  if (!ids.length) return { chunks: [], silent: [] };
 
   const embeddings = await embedTexts(queries);
   const searched = await Promise.all(queries.map((q, i) => searchOne(orgId, ids, q, embeddings[i])));
@@ -284,7 +371,6 @@ export async function retrieveContext(
     results.filter((c) => c.rareTerm || c.similarity >= globalBest * RELATIVE_FLOOR)
   );
 
-  // Round-robin across queries so every sub-question gets its best hits in.
   const picked = new Map<string, Candidate>();
   const perDoc = new Map<string, number>();
   const limit = opts.k ?? DEFAULT_K;
@@ -301,7 +387,21 @@ export async function retrieveContext(
     }
   }
 
-  return Array.from(picked.values()).map((c) => {
+  const forcedIds = new Set<string>();
+  const silent = await coverNamed(
+    orgId,
+    ids,
+    byId,
+    picked,
+    perDoc,
+    opts.question ?? "",
+    queries
+  );
+  for (const [id, c] of Array.from(picked.entries())) {
+    if (c.score === 0 && c.rareTerm) forcedIds.add(id);
+  }
+
+  const chunks = Array.from(picked.values()).map((c) => {
     const doc = byId.get(c.documentId)!;
     return {
       chunkId: c.chunkId,
@@ -316,6 +416,16 @@ export async function retrieveContext(
       similarity: c.similarity,
       matchedQuery: c.matchedQuery,
       matchedBy: c.matchedBy,
+      forced: forcedIds.has(c.chunkId),
     };
   });
+  return { chunks, silent };
+}
+
+export async function retrieveContext(
+  orgId: string,
+  input: string | RetrieveOptions,
+  k?: number
+): Promise<RetrievedChunk[]> {
+  return (await retrieveDetailed(orgId, input, k)).chunks;
 }

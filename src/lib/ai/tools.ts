@@ -10,15 +10,19 @@ import {
   metrics,
   documents,
   datasetRows,
+  decisions,
 } from "@/lib/db/schema";
 import { and, asc, desc, eq, ilike, inArray, or, sql } from "drizzle-orm";
-import { retrieveContext } from "./retrieval";
+import { retrieveDetailed } from "./retrieval";
+import { decisionTopic, searchKinds } from "./lookup";
 import { formatDocDate } from "@/lib/utils";
 import { webSearch } from "@/lib/integrations/tavily";
 import { listRecentEmails, listUpcomingEvents } from "@/lib/integrations/google";
 
 export interface ToolContext {
   orgId: string;
+  /** Original founder question, used to scope search and forced lookups. */
+  question?: string;
   /** Google OAuth access token from the current session, if available. */
   googleAccessToken?: string;
 }
@@ -26,6 +30,7 @@ export interface ToolContext {
 export const ALL_TOOL_NAMES = [
   "retrieve_context",
   "get_metric",
+  "get_decision",
   "query_dataset",
   "web_search",
   "list_competitors",
@@ -72,6 +77,27 @@ function snapshotRows<T extends { metric: string; period: string }>(rows: T[]): 
   return picked;
 }
 
+export function displayFigure(value: number, unit: string, metric = ""): string {
+  const pct = unit === "pct" || /take rate|margin|renewal/i.test(metric);
+  if (pct && Math.abs(value) <= 1) return `${(value * 100).toFixed(1)}%`;
+  if (unit === "usd" || (/book|revenue|cash|commission/i.test(metric) && Math.abs(value) >= 1000)) {
+    if (Math.abs(value) >= 1_000_000) {
+      const m = value / 1_000_000;
+      return `$${Number.isInteger(m) || Math.abs(m * 10 - Math.round(m * 10)) < 1e-6 ? m.toFixed(1) : m.toFixed(2)}M`;
+    }
+    return `$${Math.round(value).toLocaleString("en-US")}`;
+  }
+  if (Math.abs(value) >= 1000 && Number.isInteger(value)) return value.toLocaleString("en-US");
+  return String(value);
+}
+
+function relatedTopics(topic: string): string[] {
+  const t = topic.toLowerCase();
+  if (/take rate|12|snow pass/.test(t)) return ["take rate", "12", "snow pass", "price"];
+  if (/deposit|school|blackcomb|14/.test(t)) return ["deposit", "school", "14-day", "credit", "blackcomb"];
+  return topic.split(/\s+/).filter((w) => w.length > 2);
+}
+
 /**
  * Builds the tool set available to an agent run, filtered to `allowed`.
  * Every tool is org-scoped and returns plain JSON so the orchestrator can
@@ -115,19 +141,24 @@ export function buildTools(ctx: ToolContext, allowed: readonly string[]) {
             asOf = undefined;
           }
         }
-        const results = await retrieveContext(ctx.orgId, {
+        const question = ctx.question ?? queries.join(" ");
+        const { chunks: results, silent } = await retrieveDetailed(ctx.orgId, {
           queries,
           includeHistory: include_history,
           asOf,
+          kinds: searchKinds(question),
+          question,
         });
         return {
           ...(note ? { note } : {}),
           count: results.length,
+          silent,
           sources: results.map((r) => ({
             documentTitle: r.documentTitle,
             kind: r.docKind,
             dated: r.docDate,
             ...(r.series ? { latestInSeries: r.latestInSeries } : {}),
+            ...(r.forced ? { forced: true } : {}),
             source: r.source,
             similarity: Number(r.similarity.toFixed(3)),
             matchedBy: r.matchedBy,
@@ -204,6 +235,7 @@ export function buildTools(ctx: ToolContext, allowed: readonly string[]) {
           period: r.period,
           value: r.value,
           unit: r.unit,
+          display: displayFigure(r.value, r.unit, r.metric),
           source: r.documentTitle,
           dated: formatDocDate(r.docDate, r.datePrecision),
           ...(r.quote ? { quote: r.quote } : {}),
@@ -213,6 +245,53 @@ export function buildTools(ctx: ToolContext, allowed: readonly string[]) {
           ...(note ? { note } : {}),
           records: rows.filter((r) => r.kind === "record").map(shape),
           claims: rows.filter((r) => r.kind === "claim").map(shape),
+          sources: titles.map((documentTitle) => ({ documentTitle })),
+        };
+      },
+    }),
+
+    get_decision: tool({
+      description:
+        "Look up decisions extracted from notes and investor calls. Each row is decided, not_decided, or not_discussed, with a verbatim quote and the file date. Use this for 'did we decide', take rate, and any topic the notes say was or was not discussed.",
+      inputSchema: z.object({
+        topic: z.string().optional().describe("Part of the topic, e.g. 'take rate', '12%', 'deposit', 'Ikon'"),
+      }),
+      execute: async ({ topic }) => {
+        const asked = topic || decisionTopic(ctx.question ?? "") || "";
+        if (!asked) {
+          return { decisions: [], silent: [], sources: [], note: "Pass a topic such as take rate, 12%, deposit, or Ikon." };
+        }
+        const filters = [
+          eq(decisions.orgId, ctx.orgId),
+          or(...relatedTopics(asked).map((t) => ilike(decisions.topic, `%${t}%`)))!,
+        ];
+        const rows = await db
+          .select({
+            topic: decisions.topic,
+            status: decisions.status,
+            quote: decisions.quote,
+            documentTitle: documents.title,
+            docDate: documents.docDate,
+            datePrecision: documents.datePrecision,
+          })
+          .from(decisions)
+          .innerJoin(documents, eq(decisions.documentId, documents.id))
+          .where(and(...filters))
+          .orderBy(asc(decisions.status), asc(documents.docDate))
+          .limit(40);
+        const shape = (r: (typeof rows)[number]) => ({
+          topic: r.topic,
+          status: r.status,
+          quote: r.quote,
+          source: r.documentTitle,
+          dated: formatDocDate(r.docDate, r.datePrecision),
+        });
+        const silent = rows.filter((r) => r.status === "not_discussed");
+        const active = rows.filter((r) => r.status !== "not_discussed");
+        const titles = Array.from(new Set(active.map((r) => r.documentTitle)));
+        return {
+          decisions: active.map(shape),
+          silent: silent.map(shape),
           sources: titles.map((documentTitle) => ({ documentTitle })),
         };
       },

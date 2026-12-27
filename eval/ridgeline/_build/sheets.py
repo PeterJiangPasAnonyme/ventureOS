@@ -7,8 +7,8 @@ from openpyxl.utils import get_column_letter
 from openpyxl.chart import BarChart, Reference
 import random
 
-OUT_GL = "/Users/peterjiangmacbookpro/Desktop/ventureOS/eval/ridgeline/finance/ridgeline-gl-2025Q4-2026Q3.xlsx"
-OUT_USERS = "/Users/peterjiangmacbookpro/Desktop/ventureOS/eval/ridgeline/data/users-export-2026-10-12.xlsx"
+OUT_GL = "/Users/peterjiangmacbookpro/code/ventureOS/eval/ridgeline/finance/ridgeline-gl-2025Q4-2026Q3.xlsx"
+OUT_USERS = "/Users/peterjiangmacbookpro/code/ventureOS/eval/ridgeline/data/users-export-2026-10-12.xlsx"
 
 BLUE = Font(name="Arial", size=10, color="0000FF")
 BLACK = Font(name="Arial", size=10, color="000000")

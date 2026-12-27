@@ -30,10 +30,10 @@ import { buildTools } from "../src/lib/ai/tools";
 import { requiredLookup } from "../src/lib/ai/lookup";
 import { COPILOTS } from "../src/lib/constants";
 import { requireOrg } from "../src/lib/org";
-import { functions as inngestFunctions } from "../src/lib/inngest/functions";
+import type { CopilotType } from "../src/lib/db/schema";
 import { webSearch } from "../src/lib/integrations/tavily";
 
-const BASE = process.env.EVAL_BASE_URL ?? "http://localhost:3000";
+const BASE = process.env.EVAL_BASE_URL ?? "http://127.0.0.1:3000";
 
 type Group = "product" | "answer";
 
@@ -85,10 +85,16 @@ async function request(
   path: string,
   init: RequestInit & { redirect?: RequestRedirect } = {}
 ) {
+  if (!(await serverUp())) throw new Error("dev server down");
   const headers = new Headers(init.headers);
   const cookie = jar.header();
   if (cookie) headers.set("cookie", cookie);
-  const res = await fetch(BASE + path, { ...init, headers, redirect: init.redirect ?? "manual" });
+  const res = await fetch(BASE + path, {
+    ...init,
+    headers,
+    redirect: init.redirect ?? "manual",
+    signal: init.signal ?? AbortSignal.timeout(8000),
+  });
   jar.absorb(res);
   return res;
 }
@@ -134,7 +140,48 @@ async function item(
   }
 }
 
+let liveServer: boolean | null = null;
+
+async function serverUp() {
+  if (liveServer !== null) return liveServer;
+  try {
+    const res = await fetch(BASE, { signal: AbortSignal.timeout(1500), redirect: "manual" });
+    liveServer = res.status > 0;
+  } catch {
+    liveServer = false;
+  }
+  return liveServer;
+}
+
+async function runAgentDirect(copilotType: string, input: string): Promise<AgentTrace> {
+  const { runAgent: runAgentLoop } = await import("../src/lib/ai/orchestrator");
+  const org = await requireOrg();
+  const events: Array<Record<string, unknown>> = [];
+  for await (const event of runAgentLoop({
+    org,
+    copilotType: copilotType as CopilotType,
+    input,
+    triggeredBy: "eval",
+  })) {
+    events.push(event as unknown as Record<string, unknown>);
+  }
+  const run = events.find((e) => e.type === "run");
+  const finalEv = events.find((e) => e.type === "final");
+  const errorEv = events.find((e) => e.type === "error");
+  const tokens = events
+    .filter((e) => e.type === "token")
+    .map((e) => String(e.text ?? ""))
+    .join("");
+  return {
+    runId: String(run?.runId ?? ""),
+    brief: String(finalEv?.brief ?? tokens),
+    events,
+    error: errorEv ? String(errorEv.message ?? "error") : undefined,
+  };
+}
+
 async function runAgent(copilotType: string, input: string): Promise<AgentTrace> {
+  if (!(await serverUp())) return runAgentDirect(copilotType, input);
   const res = await request("/api/agent", {
     method: "POST",
     headers: { "content-type": "application/json" },
@@ -538,6 +585,9 @@ async function main() {
   const suites: Suite[] = [];
   const db = getDb();
   const org = await requireOrg();
+  if (!(await serverUp())) {
+    console.log(`Dev server not reachable at ${BASE}; copilots run in-process.`);
+  }
   const createdTaskIds: string[] = [];
   const createdDocIds: string[] = [];
   const createdMemoryIds: string[] = [];
@@ -667,7 +717,22 @@ async function main() {
   ];
 
   for (const page of pages) {
-    const loaded = await text(page.path);
+    let loaded: { status: number; html: string; url: string };
+    try {
+      loaded = await text(page.path);
+    } catch (err) {
+      loaded = { status: 0, html: "", url: page.path };
+      const note = err instanceof Error ? err.message : String(err);
+      suites.push({
+        feature: page.feature,
+        group: "product",
+        checks: [
+          { id: "status", label: `${page.path} renders for a signed-in session`, pass: false, note },
+          { id: "content", label: "Page shows the seeded records for this feature", pass: false, note },
+        ],
+      });
+      continue;
+    }
     const found = includesAll(loaded.html, page.needles);
     suites.push({
       feature: page.feature,
@@ -689,8 +754,14 @@ async function main() {
     });
   }
 
-  const integrationHtml = (await text("/integrations")).html;
-  const settingsHtml = (await text("/settings")).html;
+  let integrationHtml = "";
+  let settingsHtml = "";
+  try {
+    integrationHtml = (await text("/integrations")).html;
+    settingsHtml = (await text("/settings")).html;
+  } catch {
+    /* pages already scored above when the server is down */
+  }
   suites.push({
     feature: "Integration status",
     group: "product",
@@ -731,24 +802,42 @@ async function main() {
   const copilotPages = Object.values(COPILOTS);
   const copilotChecks: Check[] = [];
   for (const meta of copilotPages) {
-    const loaded = await text(`/copilots/${meta.slug}`);
+    try {
+      const loaded = await text(`/copilots/${meta.slug}`);
+      copilotChecks.push({
+        id: `${meta.slug}-page`,
+        label: `${meta.name} workspace shows its starter prompts and the Agent Trace`,
+        pass:
+          loaded.status === 200 &&
+          loaded.html.includes(meta.examples[0]) &&
+          loaded.html.includes("Agent Trace"),
+        note: loaded.status === 200 ? undefined : `status ${loaded.status}`,
+      });
+    } catch (err) {
+      copilotChecks.push({
+        id: `${meta.slug}-page`,
+        label: `${meta.name} workspace shows its starter prompts and the Agent Trace`,
+        pass: false,
+        note: err instanceof Error ? err.message : String(err),
+      });
+    }
+  }
+  try {
+    const missing = await request("/copilots/not-a-copilot");
     copilotChecks.push({
-      id: `${meta.slug}-page`,
-      label: `${meta.name} workspace shows its starter prompts and the Agent Trace`,
-      pass:
-        loaded.status === 200 &&
-        loaded.html.includes(meta.examples[0]) &&
-        loaded.html.includes("Agent Trace"),
-      note: loaded.status === 200 ? undefined : `status ${loaded.status}`,
+      id: "unknown-slug",
+      label: "Unknown copilot slug returns 404",
+      pass: missing.status === 404,
+      note: `status ${missing.status}`,
+    });
+  } catch (err) {
+    copilotChecks.push({
+      id: "unknown-slug",
+      label: "Unknown copilot slug returns 404",
+      pass: false,
+      note: err instanceof Error ? err.message : String(err),
     });
   }
-  const missing = await request("/copilots/not-a-copilot");
-  copilotChecks.push({
-    id: "unknown-slug",
-    label: "Unknown copilot slug returns 404",
-    pass: missing.status === 404,
-    note: `status ${missing.status}`,
-  });
   suites.push({ feature: "Copilot workspaces", group: "product", checks: copilotChecks });
 
   const marker = `FENNEL-HARBOR-${Date.now()}`;
@@ -918,6 +1007,20 @@ async function main() {
           note: rows.map((t) => t.title).join(" | "),
         };
       }),
+      await item("get-decision", "get_decision returns take-rate rows from notes", async () => {
+        const result = (await toolResult(org.id, "get_decision", { topic: "take rate" })) as {
+          decisions?: Array<{ status: string; source?: string }>;
+          silent?: Array<{ source?: string }>;
+        };
+        const decided = result.decisions ?? [];
+        const silent = result.silent ?? [];
+        return {
+          pass:
+            decided.some((d) => d.status === "not_decided" || d.status === "decided") &&
+            silent.some((d) => /standup|guest recovery/i.test(d.source ?? "")),
+          note: `${decided.length} decisions, ${silent.length} silent`,
+        };
+      }),
       await item("get-metric-snapshot", "get_metric with no args returns the trailing ledger snapshot", async () => {
         const result = (await toolResult(org.id, "get_metric", {})) as {
           records?: Array<{ metric: string; period: string; value: number }>;
@@ -955,7 +1058,7 @@ async function main() {
         const notes = ["retrieve_context", "create_task"];
         const cases: Array<[string, string[], string | null]> = [
           ["Prep me for the November 6 growth investor meeting. What should I walk in with?", figures, "get_metric"],
-          ["Did we decide to raise the take rate?", [...notes, "get_metric"], null],
+          ["Did we decide to raise the take rate?", [...notes, "get_metric", "get_decision"], "get_decision"],
           ["What is actually in motion before Thanksgiving bookings, and what is stuck?", tasks, "list_tasks"],
           ["What is still open before the November 6 meeting?", tasks, "list_tasks"],
           ["How many users are in the export?", figures, "query_dataset"],
@@ -1011,6 +1114,7 @@ async function main() {
     group: "product",
     checks: [
       await item("inngest-fns", "Inngest registers the background run and the weekday sweep", async () => {
+        const { functions: inngestFunctions } = await import("../src/lib/inngest/functions");
         const ids = inngestFunctions.map((fn) => (fn as { id: () => string }).id?.() ?? "");
         return {
           pass: ids.includes("run-agent-job") && ids.includes("daily-followup-sweep"),
@@ -1185,7 +1289,7 @@ async function main() {
       type: "general",
       feature: "School deposit",
       prompt: "What's the deposit situation on the February school block, and is that the normal rule?",
-      allowed: ["retrieve_context", "get_metric", "query_dataset"],
+      allowed: ["retrieve_context", "get_metric", "get_decision", "query_dataset"],
       facts: [
         {
           id: "codeword",

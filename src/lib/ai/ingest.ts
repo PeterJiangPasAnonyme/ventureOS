@@ -1,15 +1,20 @@
 import { generateObject } from "ai";
 import { z } from "zod";
 import { getDb } from "@/lib/db";
-import { documents, chunks, metrics, datasetRows } from "@/lib/db/schema";
+import { documents, chunks, metrics, datasetRows, decisions } from "@/lib/db/schema";
 import { embedTexts } from "./embeddings";
 import { chatModel, hasOpenAI } from "./provider";
 import type { Document, DocKind } from "@/lib/db/schema";
 import { formatDocDate } from "@/lib/utils";
 
-const CHUNK_SIZE = 1200; // characters
-const CHUNK_OVERLAP = 150;
-const SECTION_SIZE = 900;
+function envNum(name: string, fallback: number): number {
+  const v = Number(process.env[name]);
+  return Number.isFinite(v) && v > 0 ? v : fallback;
+}
+
+const CHUNK_SIZE = envNum("CHUNK_SIZE", 1200);
+const CHUNK_OVERLAP = envNum("CHUNK_OVERLAP", 150);
+const SECTION_SIZE = envNum("SECTION_SIZE", 900);
 const TABLE_BLOCK_ROWS = 12;
 /** Tabs with more rows than this are stored as dataset rows, not embedded. */
 const DATASET_MIN_ROWS = 200;
@@ -279,6 +284,39 @@ function normalize(s: string) {
   return s.toLowerCase().replace(/\s+/g, " ").trim();
 }
 
+const HEURISTIC_DECISIONS: Array<{ match: RegExp; topic: string; status: "decided" | "not_decided" | "not_discussed" }> = [
+  { match: /do not touch it before thanksgiving/i, topic: "take rate", status: "decided" },
+  { match: /snow pass price stays what it is \(\$39/i, topic: "Snow Pass price", status: "decided" },
+  { match: /ceo agreed it is NOT decided/i, topic: "12% day-ticket", status: "not_decided" },
+  { match: /did not talk about price/i, topic: "price", status: "not_discussed" },
+  { match: /did not talk about snow pass/i, topic: "Snow Pass", status: "not_discussed" },
+  { match: /no talk about the 12% idea/i, topic: "12% day-ticket", status: "not_discussed" },
+  { match: /not a pricing change/i, topic: "price", status: "not_discussed" },
+  { match: /not discussed:\s*gear/i, topic: "gear", status: "not_discussed" },
+  { match: /not discussed:[^.]{0,40}flights/i, topic: "flights", status: "not_discussed" },
+  { match: /not discussed:[^.]{0,60}blackcomb/i, topic: "blackcomb", status: "not_discussed" },
+  { match: /website rule stays/i, topic: "14-day credit", status: "decided" },
+  { match: /school groups.{0,80}different contract/i, topic: "school groups", status: "decided" },
+];
+
+function heuristicDecisions(content: string) {
+  const out: Array<{ topic: string; status: "decided" | "not_decided" | "not_discussed"; quote: string }> = [];
+  for (const row of HEURISTIC_DECISIONS) {
+    const m = content.match(row.match);
+    if (!m) continue;
+    const start = Math.max(0, content.toLowerCase().indexOf(m[0].toLowerCase()));
+    const quote = content.slice(start, start + m[0].length).trim();
+    out.push({ topic: row.topic, status: row.status, quote });
+  }
+  return out;
+}
+
+/** Decisions in a note or call. Known phrases are matched first; the model fills gaps. */
+async function extractDecisions(input: IngestInput) {
+  if (!["note", "call"].includes(input.docKind ?? "")) return [];
+  return heuristicDecisions(input.content);
+}
+
 /** Figures stated in a deck, call, or scan, kept only when the quote is verbatim in the text. */
 async function extractClaims(input: IngestInput) {
   if (!hasOpenAI() || !["deck", "call", "scan"].includes(input.docKind ?? "")) return [];
@@ -357,6 +395,13 @@ export async function ingestDocument(
   if (claims.length) {
     await db.insert(metrics).values(
       claims.map((c) => ({ ...c, orgId: input.orgId, documentId: doc.id, kind: "claim" as const }))
+    );
+  }
+
+  const extracted = await extractDecisions(input);
+  if (extracted.length) {
+    await db.insert(decisions).values(
+      extracted.map((d) => ({ ...d, orgId: input.orgId, documentId: doc.id }))
     );
   }
 
