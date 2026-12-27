@@ -254,7 +254,7 @@ function sheetMetrics(sheets: SheetData[]) {
   return out;
 }
 
-function sectionsFor(input: IngestInput): SheetSplit {
+function sectionsFor(input: Omit<IngestInput, "orgId">): SheetSplit {
   if (input.sheets?.length) return sheetSections(input.sheets);
   if (input.docKind === "deck" || /^Slide \d+\s*$/m.test(input.content)) {
     return { sections: slideSections(input.content), datasets: [] };
@@ -262,10 +262,19 @@ function sectionsFor(input: IngestInput): SheetSplit {
   return { sections: paragraphSections(input.content), datasets: [] };
 }
 
-function chunkHeader(input: IngestInput, label?: string) {
+function chunkHeader(input: Omit<IngestInput, "orgId">, label?: string) {
   const kind = KIND_LABEL[input.docKind ?? "upload"];
   const date = formatDocDate(input.docDate, input.datePrecision);
   return `[${[input.title, kind, `dated ${date}`, label].filter(Boolean).join(" | ")}]`;
+}
+
+/** The exact chunk texts a document is stored and embedded as, plus any large tables. */
+export function splitDocument(input: Omit<IngestInput, "orgId">) {
+  const { sections, datasets } = sectionsFor(input);
+  const pieces = sections.flatMap((s) =>
+    chunkText(s.text).map((text) => `${chunkHeader(input, s.label)}\n${text}`)
+  );
+  return { pieces, datasets };
 }
 
 const claimSchema = z.object({
@@ -363,10 +372,7 @@ export async function ingestDocument(
     })
     .returning();
 
-  const { sections, datasets } = sectionsFor(input);
-  const pieces = sections.flatMap((s) =>
-    chunkText(s.text).map((text) => `${chunkHeader(input, s.label)}\n${text}`)
-  );
+  const { pieces, datasets } = splitDocument(input);
 
   for (const ds of datasets) {
     for (let i = 0; i < ds.rows.length; i += 500) {
