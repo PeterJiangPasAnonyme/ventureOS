@@ -1,9 +1,10 @@
 import fs from "fs";
 import path from "path";
 
-/** USD per million tokens: https://developers.openai.com/api/docs/pricing (2026-12-26). */
+/** USD per million tokens: https://developers.openai.com/api/docs/pricing (2027-01-02). */
 const PRICE: Record<string, { input: number; output: number }> = {
   "text-embedding-3-small": { input: 0.02, output: 0 },
+  "gpt-4o-mini": { input: 0.15, output: 0.6 },
   "gpt-5.4": { input: 2.5, output: 15 },
   "gpt-5.4-mini": { input: 0.75, output: 4.5 },
 };

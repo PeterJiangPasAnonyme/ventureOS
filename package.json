@@ -20,6 +20,7 @@
     "bench:search": "node --env-file=.env.local --env-file=.env.neon.local --import tsx bench/enterpriserag/search.ts",
     "bench:collect": "node --env-file=.env.local --env-file=.env.neon.local --import tsx bench/enterpriserag/collect.ts",
     "bench:expand": "node --env-file=.env.local --env-file=.env.neon.local --import tsx bench/enterpriserag/expand.ts",
+    "bench:answers": "node --env-file=.env.local --env-file=.env.neon.local --import tsx bench/enterpriserag/answers.ts",
     "test:access": "node --env-file=.env.local --import tsx scripts/test-access.ts",
     "eval": "node --env-file=.env.local --import tsx scripts/eval-app.ts"
   },
