@@ -42,19 +42,25 @@ export interface RetrieveOptions {
 }
 
 /** Bump when ranking changes; history and scores are in bench/enterpriserag/VERSIONS.md. */
-export const SEARCH_VERSION = "4.1";
+export const SEARCH_VERSION = "4.2";
 
 /** How many passages each search method contributes per query. */
-const CANDIDATES = 50;
-/** How many of the merged passages the reranker reads. */
-const RERANK_FROM = 50;
+const CANDIDATES = 75;
+/**
+ * What the reranker reads: the best merged passages, then the best passage of further
+ * documents. Limiting passages per document here instead would hide parts of long documents.
+ */
+const RERANK_BEST = 50;
+const RERANK_NEW_DOCUMENTS = 25;
+/** Most passages from one document, among the reranker's picks and when there are none. */
+const PER_DOCUMENT_PICKED = 5;
 const PER_DOCUMENT = 3;
 /**
  * Passages returned in total. There is no similarity cutoff: "close to the best hit"
  * punishes a question for having one strong match, which hid the second document of
  * multi-document questions. Measured in bench/enterpriserag.
  */
-const DEFAULT_K = 15;
+const DEFAULT_K = 20;
 const RRF_K = 60;
 /** Terms in more than this share of chunks carry no signal for unweighted keyword search. */
 const COMMON_TERM_SHARE = 0.25;
@@ -298,6 +304,33 @@ function fuse(rankings: Ranking[]): Candidate[] {
   return Array.from(merged.values()).sort((a, b) => b.score - a.score);
 }
 
+/** Extends `chosen` to `limit`, giving places to documents not yet in it. */
+function addNewDocuments(chosen: Candidate[], from: Candidate[], limit: number): Candidate[] {
+  const out = [...chosen];
+  const seen = new Set(out.map((c) => c.documentId));
+  for (const c of from) {
+    if (out.length >= limit) break;
+    if (seen.has(c.documentId)) continue;
+    seen.add(c.documentId);
+    out.push(c);
+  }
+  return out;
+}
+
+/** The first `limit` passages, skipping documents that already have `perDocument`. */
+function takeCapped(from: Candidate[], limit: number, perDocument: number): Candidate[] {
+  const count = new Map<string, number>();
+  const out: Candidate[] = [];
+  for (const c of from) {
+    if (out.length >= limit) break;
+    const n = count.get(c.documentId) ?? 0;
+    if (n >= perDocument) continue;
+    count.set(c.documentId, n + 1);
+    out.push(c);
+  }
+  return out;
+}
+
 /** Pull one chunk from each file the question named, even when similarity is low. */
 async function coverNamed(
   orgId: string,
@@ -374,7 +407,8 @@ export interface RetrieveResult {
  *    and the terms documents use.
  * 2. The question, the queries, and the guess each run a pgvector cosine search and a
  *    keyword search (BM25 where available). All rankings are fused by position.
- * 3. A model reads the best passages and puts the useful ones first.
+ * 3. A model reads the best passages and picks the useful ones. Places left over go to
+ *    documents it did not pick, since a question may need several.
  *
  * Without a model, or if a call fails, the fused order is used. By default only the
  * newest document in each series is searched.
@@ -415,20 +449,21 @@ export async function retrieveDetailed(
   const [asked, guessed] = await Promise.all([searchQuestions(scope), searchGuess(scope)]);
 
   const fused = fuse([...asked, ...guessed.rankings]);
-  const read = fused.slice(0, RERANK_FROM);
+  const read = addNewDocuments(fused.slice(0, RERANK_BEST), fused, RERANK_BEST + RERANK_NEW_DOCUMENTS);
   const ranked = await rerankPassages(target, read.map((c) => c.content));
-  const order = [...(ranked.value ?? []).map((i) => read[i]), ...fused];
-
-  const picked = new Map<string, Candidate>();
-  const perDoc = new Map<string, number>();
   const limit = opts.k ?? DEFAULT_K;
-  for (const c of order) {
-    if (picked.size >= limit) break;
-    const n = perDoc.get(c.documentId) ?? 0;
-    if (picked.has(c.chunkId) || n >= PER_DOCUMENT) continue;
-    picked.set(c.chunkId, c);
-    perDoc.set(c.documentId, n + 1);
+  let chosen: Candidate[];
+  if (ranked.value?.length) {
+    chosen = takeCapped(ranked.value.map((i) => read[i]), limit, PER_DOCUMENT_PICKED);
+    chosen = addNewDocuments(chosen, read, limit);
+    const used = new Set(chosen);
+    chosen.push(...read.filter((c) => !used.has(c)).slice(0, limit - chosen.length));
+  } else {
+    chosen = takeCapped(fused, limit, PER_DOCUMENT);
   }
+  const picked = new Map(chosen.map((c) => [c.chunkId, c]));
+  const perDoc = new Map<string, number>();
+  for (const c of chosen) perDoc.set(c.documentId, (perDoc.get(c.documentId) ?? 0) + 1);
 
   const silent = await coverNamed(
     orgId,

@@ -6,7 +6,7 @@
  *   npm run bench:search -- --name v2.0 --fresh    questions no version was tuned on
  *
  * The question itself is the only query, so runs are comparable. In the app a model
- * also writes one to four queries. Costs about 1.1 cents per question since 4.1.
+ * also writes one to four queries. Costs about 1.5 cents per question since 4.2.
  * The held-out test questions need --final; they are for the last measurement only.
  */
 import fs from "fs";
@@ -30,6 +30,7 @@ interface Outcome {
   type: string;
   required: string[];
   returned: string[];
+  passages?: string[];
   missed: string[];
   ms: number;
   skipped?: string[];
@@ -37,7 +38,7 @@ interface Outcome {
 }
 
 /** Matches CANDIDATES in retrieval.ts, for explaining misses. */
-const CANDIDATES = 50;
+const CANDIDATES = 75;
 const CONCURRENCY = 4;
 const DATA = path.join(__dirname, "data");
 
@@ -97,7 +98,7 @@ async function main() {
   if (absent.length) throw new Error(`${absent.length} required documents are not loaded`);
 
   const tokens = Math.ceil(questions.reduce((n, q) => n + q.question.length, 0) / 3);
-  assertBudget(cost("text-embedding-3-small", tokens) + (explain ? 0 : cost(SEARCH_MODEL, questions.length * 15_000, questions.length * 500)));
+  assertBudget(cost("text-embedding-3-small", tokens) + (explain ? 0 : cost(SEARCH_MODEL, questions.length * 20_000, questions.length * 500)));
 
   const search = async (q: Question): Promise<Outcome> => {
     const started = Date.now();
@@ -111,6 +112,7 @@ async function main() {
       type: q.question_type,
       required,
       returned,
+      passages: chunks.map((c) => c.chunkId),
       missed: required.filter((d) => !returned.includes(d)),
       ms,
       ...(skipped.length ? { skipped } : {}),
@@ -150,8 +152,8 @@ async function main() {
           : rank > 100
             ? "ranked below 100 by meaning"
             : rank > CANDIDATES
-              ? "ranked 51-100 by meaning"
-              : "in top 50 by meaning, lost to ranking or result limit";
+              ? "ranked 76-100 by meaning"
+              : "in top 75 by meaning, lost to ranking or result limit";
       }
     });
   }

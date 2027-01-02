@@ -23,12 +23,15 @@ const MODEL = "gpt-5.4-mini";
 const DEPTH = 100;
 /** Same text as the organization's one-liner in load.ts. */
 const BENCH_ABOUT = "Runs AI models for other businesses";
-/** Passages the reranker reads. */
+/** Best passages the reranker reads, whatever document they come from. */
 const RERANK_FROM = 50;
 const DATA = path.join(__dirname, "data");
 const args = process.argv.slice(2);
 const split = args.includes("--fresh") ? "fresh" : "dev";
 const limit = args.includes("--limit") ? Number(args[args.indexOf("--limit") + 1]) : Infinity;
+/** Total passages to rerank; places beyond RERANK_FROM go to documents not yet included. */
+const pool = args.includes("--pool") ? Number(args[args.indexOf("--pool") + 1]) : RERANK_FROM;
+const only = args.includes("--only") ? new Set(args[args.indexOf("--only") + 1].split(",")) : undefined;
 const model = createOpenAI({ apiKey: process.env.OPENAI_API_KEY })(MODEL);
 const providerOptions = { openai: { reasoningEffort: "low" } };
 
@@ -119,22 +122,35 @@ async function rewrite(questions: Question[], sql: postgres.Sql, orgId: string, 
 
 /** Reciprocal rank fusion over every list, as in retrieval.ts. */
 function candidates(lists: Lists[]): string[] {
+  const depth = Math.max(RERANK_FROM, pool);
   const points = new Map<string, number>();
+  const doc = new Map<string, string>();
   for (const l of lists)
     for (const hits of [l.vector, l.bm25])
-      hits.slice(0, RERANK_FROM).forEach((h, i) => points.set(h.chunk, (points.get(h.chunk) ?? 0) + 1 / (60 + i)));
-  return Array.from(points.entries())
+      hits.slice(0, depth).forEach((h, i) => {
+        points.set(h.chunk, (points.get(h.chunk) ?? 0) + 1 / (60 + i));
+        doc.set(h.chunk, h.doc);
+      });
+  const order = Array.from(points.entries())
     .sort((a, b) => b[1] - a[1])
-    .slice(0, RERANK_FROM)
     .map(([chunk]) => chunk);
+  const from = order.slice(0, RERANK_FROM);
+  const seen = new Set(from.map((c) => doc.get(c)));
+  for (const c of order) {
+    if (from.length >= pool) break;
+    if (seen.has(doc.get(c))) continue;
+    seen.add(doc.get(c));
+    from.push(c);
+  }
+  return from;
 }
 
 async function rerank(questions: Question[], sql: postgres.Sql, mode: "single" | "multi" | "document") {
-  const name = `rerank-${mode}`;
+  const name = `rerank-${mode}${pool > RERANK_FROM ? `-${pool}` : ""}`;
   const saved = load<{ from: string[]; picked: string[]; ms: number }>(name);
   const rewrites = mode === "single" ? {} : load<{ lists: Lists[] }>(mode === "multi" ? "rewrites" : "document");
-  const todo = questions.filter((q) => !saved[q.id]).slice(0, limit);
-  assertBudget(cost(MODEL, todo.length * 17_000, todo.length * 600));
+  const todo = questions.filter((q) => !saved[q.id] && (!only || only.has(q.id))).slice(0, limit);
+  assertBudget(cost(MODEL, todo.length * 220 * pool, todo.length * 600));
   await inParallel(todo, 6, async (q) => {
     if (mode !== "single" && !rewrites[q.id]) throw new Error(`Run rewrite first: ${q.id}`);
     const from = candidates([q, ...(rewrites[q.id]?.lists ?? [])]);
