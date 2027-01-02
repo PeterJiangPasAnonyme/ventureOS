@@ -48,3 +48,23 @@ The first row is the app before these changes.
 | Documents found, but key facts missing from the answer | qst_0352, qst_0356, qst_0292 |
 | Documents found, but the answer adds or concludes something that conflicts | qst_0341, qst_0430 |
 | Reference answer is debatable | qst_0149 |
+
+## Trial 4.3: read the top documents in full (not in the app)
+
+Search 4.2 plus every passage of the first three documents, up to 15 each. Replayed on 180 questions, the share of facts
+whose passage is returned rises from 71.5% to 85.4% (estimated by word overlap), for twice the text.
+
+| 30 questions | Correct | Facts present | Score | Median time | Cost to answer |
+|---|---|---|---|---|---|
+| 4.2, in the app | 21 | 63% | 62% | 15 s | about 2.7 cents |
+| 4.3 | 21 | 65% | 58% | 18 s | about 3.6 cents |
+
+Not adopted: more facts reached the model, but the answers were no better.
+
+| Facts whose passage could be checked | 4.2, before "Be concise" | 4.2, in the app | 4.3 |
+|---|---|---|---|
+| The model read the passage | 88 | 90 | 109 |
+| ...but left the fact out | 11 (12%) | 18 (20%) | 23 (21%) |
+
+The writing step is the limit now. The "Be concise" instruction probably makes it drop facts; that is the next thing to test,
+on 4.2 and 4.3.

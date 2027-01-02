@@ -87,3 +87,7 @@ questions instead of 161, but the passages holding the answer's facts fell from 
 the benchmark's list of facts). The document score alone would have hidden this. Limits based on document length gave 45% to 55%.
 
 Still failing with 4.2: 5 list or count questions (27 documents), 8 others that need several documents (13), and 9 that need one (9).
+
+## 4.3: tried, not adopted
+
+Returned the top three documents in full. Written answers did not improve; see `ANSWERS.md`.
