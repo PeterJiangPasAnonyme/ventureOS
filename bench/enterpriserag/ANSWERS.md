@@ -66,5 +66,15 @@ Not adopted: more facts reached the model, but the answers were no better.
 | The model read the passage | 88 | 90 | 109 |
 | ...but left the fact out | 11 (12%) | 18 (20%) | 23 (21%) |
 
-The writing step is the limit now. The "Be concise" instruction probably makes it drop facts; that is the next thing to test,
-on 4.2 and 4.3.
+The guess was that "Be concise" made the model drop facts. Tested next, and not supported.
+
+## Trial: 4.3, asked for every relevant fact (not in the app)
+
+| 30 questions | Correct | Facts present | Score | Facts read but left out |
+|---|---|---|---|---|
+| 4.2, in the app | 21 | 63% | 62% | 20% |
+| 4.3 | 21 | 65% | 58% | 21% |
+| 4.3, "include every fact" | 20 | 68% | 57% | 19% |
+
+Answers grew from 720 to 1,063 characters without becoming more correct. The last four runs scored 20 to 22, so differences
+this small cannot be told apart with 30 questions. Tuning on this set stops here, with 4.2 in the app.
