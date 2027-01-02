@@ -1,5 +1,6 @@
 import type { CopilotType, Organization } from "@/lib/db/schema";
 import { formatDocDate } from "@/lib/utils";
+import { EVIDENCE_WRITE } from "./evidence";
 import { lookupInstruction, type RequiredLookup } from "./lookup";
 
 function orgContext(org: Organization): string {
@@ -72,6 +73,20 @@ Ground answers in company context via retrieve_context and use any relevant tool
 End with a concise brief and next steps.
 `.trim(),
 };
+
+/** For the final writing step, which has the evidence already and no tools. */
+export function writingPromptFor(copilotType: CopilotType, org: Organization): string {
+  return [
+    `Today is ${formatDocDate(new Date())}.`,
+    orgContext(org),
+    "",
+    EVIDENCE_WRITE,
+    "",
+    copilotType === "general"
+      ? "Be concise. Add next steps only if the user asked what to do."
+      : `The tool calls mentioned below have already been made. Follow the role and output format.\n${COPILOT_INSTRUCTIONS[copilotType]}`,
+  ].join("\n");
+}
 
 export function systemPromptFor(
   copilotType: CopilotType,

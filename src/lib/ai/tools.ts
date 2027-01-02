@@ -163,7 +163,7 @@ export function buildTools(ctx: ToolContext, allowed: readonly string[]) {
             similarity: Number(r.similarity.toFixed(3)),
             matchedBy: r.matchedBy,
             query: r.matchedQuery,
-            excerpt: r.content.slice(0, 900),
+            excerpt: r.content,
           })),
         };
       },

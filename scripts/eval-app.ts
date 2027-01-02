@@ -187,6 +187,8 @@ async function runAgent(copilotType: string, input: string): Promise<AgentTrace>
     headers: { "content-type": "application/json" },
     body: JSON.stringify({ input, copilotType }),
     redirect: "follow",
+    // Search and writing take 10 to 25 seconds; the default is for pages.
+    signal: AbortSignal.timeout(120_000),
   });
   if (!res.ok || !res.body) {
     const errText = await res.text();

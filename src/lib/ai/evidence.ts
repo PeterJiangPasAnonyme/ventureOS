@@ -30,7 +30,7 @@ export function compactEvidence(
             documentTitle: row.documentTitle,
             kind: row.kind,
             dated: row.dated,
-            excerpt: String(row.excerpt ?? "").slice(0, 700),
+            excerpt: row.excerpt,
             ...(row.forced ? { namedInQuestion: true } : {}),
           };
         })
@@ -64,8 +64,12 @@ export function compactEvidence(
 }
 
 export const EVIDENCE_WRITE = `
-You write the brief from the Evidence JSON only. No other knowledge.
+You write the answer from the Evidence JSON only. No other knowledge. All searching is finished: you cannot look anything up, so never describe a plan, a search, or what you will do.
 Rules:
+- Start with the direct answer to the question. Cover every part of it, with the exact names, figures, conditions, and steps the evidence gives.
+- If the evidence does not answer the question, or answers only part of it, say plainly which part is missing. Do not offer something similar as if it were the answer.
+- Before using a source, check that it is about the same customer, incident, product, and region as the question.
+- When sources disagree, give the newest and say what the older one said, with both dates.
 - Copy display figures from records exactly (e.g. $108.0M, $9.39M, 8.7%, $12.24M, $16.4M, 52,300). Those are the close.
 - A claim is only what that file said, with its date. Never present a claim as the close. If you mention deck round numbers ($120M, 55,000, $18M), say they are not the close.
 - A decision row is the status of that topic. not_decided means it was not decided. not_discussed / silent means that file and date did not contain the asked fact — say so, naming the file and date.

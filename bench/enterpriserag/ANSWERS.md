@@ -20,15 +20,18 @@ The benchmark's own prompts, judged by `gpt-5.4`, without its document-correctio
 |---|---|---|---|---|---|---|
 | The app as it is | cut to 700 characters | gpt-4o-mini | 12 of 30 | 34% | 31% | 23 s |
 | Whole passages | whole | gpt-4o-mini | 14 of 30 | 42% | 36% | 23 s |
-| Whole passages, stronger model | whole | gpt-5.4-mini | **22 of 30** | **67%** | **64%** | 18 s |
+| Whole passages, stronger model | whole | gpt-5.4-mini | 22 of 30 | 67% | 64% | 18 s |
+| **In the app now:** those two, plus separate writing instructions | whole | gpt-5.4-mini | **21 of 30** | **63%** | **62%** | 15 s |
 
 - Whole passages fixed 5 answers and broke 3, so that gain could be chance. The cut removes 18% of the retrieved text.
 - The stronger model then fixed 8 and broke none.
-- Times were measured with 15 questions running at once.
+- Separate writing instructions did not raise the score (21 against 22 is within chance). They removed the plans: 21 of 30
+  answers opened with one before, none after, and the typical answer fell from 1,355 to 831 characters.
+- The first three rows were timed with 15 questions running at once, the last with 5.
 
-Only the first row is what the app does today. The other two are trials.
+The first row is the app before these changes.
 
-## Problems seen
+## Problems seen before the fixes
 
 - **Plans instead of answers.** The writing step reuses the agent's instructions, which ask for a plan and a search. Four of
   the 30 answers from today's app announced a search and stopped. With `gpt-5.4-mini`, 21 of 30 opened with a plan.
@@ -36,3 +39,12 @@ Only the first row is what the app does today. The other two are trials.
 - **One search only.** The agent may search again but almost never does.
 - **Grading is strict and imperfect.** In qst_0149 two near-identical announcements give different dates. The app chose the newer
   one; the reference answer uses the older.
+
+## What still fails (9 of 30)
+
+| Reason | Questions |
+|---|---|
+| Documents missing | qst_0297, qst_0439 (a count), qst_0447 |
+| Documents found, but key facts missing from the answer | qst_0352, qst_0356, qst_0292 |
+| Documents found, but the answer adds or concludes something that conflicts | qst_0341, qst_0430 |
+| Reference answer is debatable | qst_0149 |

@@ -5,11 +5,11 @@ import { eq } from "drizzle-orm";
 import type { AgentStepType, CopilotType, Organization } from "@/lib/db/schema";
 import { chatModel, hasOpenAI } from "./provider";
 import { buildTools } from "./tools";
-import { systemPromptFor } from "./prompts";
+import { systemPromptFor, writingPromptFor } from "./prompts";
 import { copilotByType } from "@/lib/constants";
 import { retrieveContext } from "./retrieval";
 import { decisionTopic, followOnLookup, requiredLookup, type RequiredLookup } from "./lookup";
-import { compactEvidence, EVIDENCE_WRITE } from "./evidence";
+import { compactEvidence } from "./evidence";
 
 export interface RunAgentArgs {
   org: Organization;
@@ -265,7 +265,7 @@ async function* realRun(
   const pack = compactEvidence(observations);
   const written = await generateText({
     model: chatModel(),
-    system: `${system}\n\n${EVIDENCE_WRITE}`,
+    system: writingPromptFor(args.copilotType, args.org),
     prompt: [
       `Request: ${args.input}`,
       "",
