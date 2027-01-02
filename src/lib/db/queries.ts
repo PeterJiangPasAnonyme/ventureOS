@@ -11,7 +11,8 @@ import {
   objectives,
   tasks,
 } from "@/lib/db/schema";
-import { and, desc, eq, sql } from "drizzle-orm";
+import { and, desc, eq, isNull, or, sql } from "drizzle-orm";
+import { visibleDocuments, visibleMemories, visibleTasks, type Viewer } from "@/lib/access";
 
 export async function getObjectives(orgId: string) {
   const db = getDb();
@@ -31,16 +32,17 @@ export async function getMeetings(orgId: string) {
     .orderBy(desc(meetings.startsAt));
 }
 
-export async function getTasks(orgId: string) {
+export async function getTasks(viewer: Viewer) {
   const db = getDb();
   return db
     .select()
     .from(tasks)
-    .where(eq(tasks.orgId, orgId))
+    .where(visibleTasks(viewer))
     .orderBy(desc(tasks.createdAt));
 }
 
-export async function getDocuments(orgId: string) {
+/** The most recent documents this person may read; a large company has far too many for one page. */
+export async function getDocuments(viewer: Viewer, limit = 100) {
   const db = getDb();
   return db
     .select({
@@ -54,11 +56,21 @@ export async function getDocuments(orgId: string) {
       docKind: documents.docKind,
       series: documents.series,
       createdAt: documents.createdAt,
+      access: documents.access,
       chunkCount: sql<number>`(select count(*)::int from chunks where chunks.document_id = documents.id)`,
     })
     .from(documents)
-    .where(eq(documents.orgId, orgId))
-    .orderBy(sql`${documents.docDate} desc nulls last`, desc(documents.createdAt));
+    .where(visibleDocuments(viewer))
+    .orderBy(sql`${documents.docDate} desc nulls last`, desc(documents.createdAt))
+    .limit(limit);
+}
+
+export async function countDocuments(viewer: Viewer): Promise<number> {
+  const [row] = await getDb()
+    .select({ count: sql<number>`count(*)::int` })
+    .from(documents)
+    .where(visibleDocuments(viewer));
+  return row.count;
 }
 
 export async function getCompetitors(orgId: string) {
@@ -79,12 +91,12 @@ export async function getMarketNotes(orgId: string) {
     .orderBy(desc(marketNotes.createdAt));
 }
 
-export async function getMemories(orgId: string) {
+export async function getMemories(viewer: Viewer) {
   const db = getDb();
   return db
     .select()
     .from(memories)
-    .where(eq(memories.orgId, orgId))
+    .where(visibleMemories(viewer))
     .orderBy(desc(memories.createdAt));
 }
 
@@ -96,22 +108,29 @@ export async function getIntegrations(orgId: string) {
     .where(eq(integrations.orgId, orgId));
 }
 
-export async function getRecentRuns(orgId: string, limit = 8) {
+/** Your own runs, plus background ones, which read only what the whole company may see. */
+const visibleRuns = (viewer: Viewer) =>
+  and(
+    eq(agentRuns.orgId, viewer.orgId),
+    viewer.userId ? or(isNull(agentRuns.userId), eq(agentRuns.userId, viewer.userId)) : isNull(agentRuns.userId)
+  );
+
+export async function getRecentRuns(viewer: Viewer, limit = 8) {
   const db = getDb();
   return db
     .select()
     .from(agentRuns)
-    .where(eq(agentRuns.orgId, orgId))
+    .where(visibleRuns(viewer))
     .orderBy(desc(agentRuns.createdAt))
     .limit(limit);
 }
 
-export async function getRunWithSteps(orgId: string, runId: string) {
+export async function getRunWithSteps(viewer: Viewer, runId: string) {
   const db = getDb();
   const [run] = await db
     .select()
     .from(agentRuns)
-    .where(and(eq(agentRuns.id, runId), eq(agentRuns.orgId, orgId)))
+    .where(and(eq(agentRuns.id, runId), visibleRuns(viewer)))
     .limit(1);
   if (!run) return null;
   const steps = await db
@@ -131,19 +150,16 @@ export interface DashboardData {
   docCount: number;
 }
 
-export async function getDashboardData(orgId: string): Promise<DashboardData> {
-  const db = getDb();
+export async function getDashboardData(viewer: Viewer): Promise<DashboardData> {
+  const { orgId } = viewer;
   const [obj, allMeetings, mems, recentRuns, allTasks, docs] = await Promise.all(
     [
       getObjectives(orgId),
       getMeetings(orgId),
-      getMemories(orgId),
-      getRecentRuns(orgId, 6),
-      getTasks(orgId),
-      db
-        .select({ count: sql<number>`count(*)` })
-        .from(documents)
-        .where(eq(documents.orgId, orgId)),
+      getMemories(viewer),
+      getRecentRuns(viewer, 6),
+      getTasks(viewer),
+      countDocuments(viewer),
     ]
   );
 
@@ -167,6 +183,6 @@ export async function getDashboardData(orgId: string): Promise<DashboardData> {
     followUps,
     recentRuns,
     taskCounts,
-    docCount: Number(docs[0]?.count ?? 0),
+    docCount: docs,
   };
 }

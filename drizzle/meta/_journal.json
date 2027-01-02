@@ -22,6 +22,13 @@
       "when": 1792557490188,
       "tag": "0002_decisions",
       "breakpoints": true
+    },
+    {
+      "idx": 3,
+      "version": "7",
+      "when": 1798884326235,
+      "tag": "0003_document_access",
+      "breakpoints": true
     }
   ]
 }

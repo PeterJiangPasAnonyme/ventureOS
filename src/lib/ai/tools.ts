@@ -16,11 +16,13 @@ import { and, asc, desc, eq, ilike, inArray, or, sql } from "drizzle-orm";
 import { retrieveDetailed } from "./retrieval";
 import { decisionTopic, searchKinds } from "./lookup";
 import { formatDocDate } from "@/lib/utils";
+import { visibleDocuments, visibleTasks, type Viewer } from "@/lib/access";
 import { webSearch } from "@/lib/integrations/tavily";
 import { listRecentEmails, listUpcomingEvents } from "@/lib/integrations/google";
 
 export interface ToolContext {
-  orgId: string;
+  /** Whose permissions every tool applies. */
+  viewer: Viewer;
   /** Original founder question, used to scope search and forced lookups. */
   question?: string;
   /** Google OAuth access token from the current session, if available. */
@@ -100,11 +102,22 @@ function relatedTopics(topic: string): string[] {
 
 /**
  * Builds the tool set available to an agent run, filtered to `allowed`.
- * Every tool is org-scoped and returns plain JSON so the orchestrator can
+ * Every tool reads only what the viewer may see, and returns plain JSON so the orchestrator can
  * render it in the transparent Agent Trace panel.
  */
 export function buildTools(ctx: ToolContext, allowed: readonly string[]) {
   const db = getDb();
+  const { viewer } = ctx;
+  /**
+   * Once a run has read something not everyone may see, whatever it saves could repeat it,
+   * so from then on its tasks and memories are visible only to the person who ran it.
+   */
+  let readPrivate = false;
+  const noteRestricted = (rows: Array<{ restricted: boolean }>) => {
+    if (rows.some((r) => r.restricted)) readPrivate = true;
+  };
+  const restricted = sql<boolean>`${documents.access} is not null`;
+  const privateTo = () => (readPrivate ? viewer.userId : null);
 
   const registry = {
     retrieve_context: tool({
@@ -135,20 +148,21 @@ export function buildTools(ctx: ToolContext, allowed: readonly string[]) {
           const [{ earliest }] = await db
             .select({ earliest: sql<Date | null>`min(${documents.docDate})` })
             .from(documents)
-            .where(eq(documents.orgId, ctx.orgId));
+            .where(visibleDocuments(viewer));
           if (!earliest || asOf < new Date(earliest)) {
             note = `as_of ${as_of} is before every document in the workspace, so it was ignored.`;
             asOf = undefined;
           }
         }
         const question = ctx.question ?? queries.join(" ");
-        const { chunks: results, silent } = await retrieveDetailed(ctx.orgId, {
+        const { chunks: results, silent } = await retrieveDetailed(viewer, {
           queries,
           includeHistory: include_history,
           asOf,
           kinds: searchKinds(question),
           question,
         });
+        noteRestricted(results);
         return {
           ...(note ? { note } : {}),
           count: results.length,
@@ -192,7 +206,7 @@ export function buildTools(ctx: ToolContext, allowed: readonly string[]) {
           "subscribers, end",
         ];
         const lookup = (withPeriod: boolean) => {
-          const filters = [eq(metrics.orgId, ctx.orgId)];
+          const filters = [eq(metrics.orgId, viewer.orgId), visibleDocuments(viewer)];
           if (snapshot) {
             filters.push(
               or(...headlines.map((name) => ilike(metrics.metric, `%${name}%`)))!
@@ -213,6 +227,7 @@ export function buildTools(ctx: ToolContext, allowed: readonly string[]) {
               documentTitle: documents.title,
               docDate: documents.docDate,
               datePrecision: documents.datePrecision,
+              restricted,
             })
             .from(metrics)
             .innerJoin(documents, eq(metrics.documentId, documents.id))
@@ -230,6 +245,7 @@ export function buildTools(ctx: ToolContext, allowed: readonly string[]) {
           rows = snapshotRows(rows);
           note = "Ledger snapshot: trailing twelve months and the latest close. Records only. These are the company figures to state.";
         }
+        noteRestricted(rows);
         const shape = (r: (typeof rows)[number]) => ({
           metric: r.metric,
           period: r.period,
@@ -262,7 +278,8 @@ export function buildTools(ctx: ToolContext, allowed: readonly string[]) {
           return { decisions: [], silent: [], sources: [], note: "Pass a topic such as take rate, 12%, deposit, or Ikon." };
         }
         const filters = [
-          eq(decisions.orgId, ctx.orgId),
+          eq(decisions.orgId, viewer.orgId),
+          visibleDocuments(viewer),
           or(...relatedTopics(asked).map((t) => ilike(decisions.topic, `%${t}%`)))!,
         ];
         const rows = await db
@@ -273,12 +290,14 @@ export function buildTools(ctx: ToolContext, allowed: readonly string[]) {
             documentTitle: documents.title,
             docDate: documents.docDate,
             datePrecision: documents.datePrecision,
+            restricted,
           })
           .from(decisions)
           .innerJoin(documents, eq(decisions.documentId, documents.id))
           .where(and(...filters))
           .orderBy(asc(decisions.status), asc(documents.docDate))
           .limit(40);
+        noteRestricted(rows);
         const shape = (r: (typeof rows)[number]) => ({
           topic: r.topic,
           status: r.status,
@@ -318,13 +337,14 @@ export function buildTools(ctx: ToolContext, allowed: readonly string[]) {
         normalize: z.boolean().optional(),
       }),
       execute: async ({ dataset, filters, group_by, count_distinct, sum, normalize }) => {
-        const docFilters = [eq(documents.orgId, ctx.orgId), eq(documents.docKind, "dataset")];
+        const docFilters = [visibleDocuments(viewer), eq(documents.docKind, "dataset")];
         if (dataset) docFilters.push(ilike(documents.title, `%${dataset}%`));
         const docs = await db
-          .select({ id: documents.id, title: documents.title })
+          .select({ id: documents.id, title: documents.title, restricted })
           .from(documents)
           .where(and(...docFilters));
         if (!docs.length) return { matched: 0, note: "No dataset found", sources: [] };
+        noteRestricted(docs);
         const rows = await db
           .select({ data: datasetRows.data })
           .from(datasetRows)
@@ -385,7 +405,7 @@ export function buildTools(ctx: ToolContext, allowed: readonly string[]) {
         const rows = await db
           .select()
           .from(competitors)
-          .where(eq(competitors.orgId, ctx.orgId));
+          .where(eq(competitors.orgId, viewer.orgId));
         return { competitors: rows };
       },
     }),
@@ -398,7 +418,7 @@ export function buildTools(ctx: ToolContext, allowed: readonly string[]) {
         const rows = await db
           .select()
           .from(meetings)
-          .where(eq(meetings.orgId, ctx.orgId))
+          .where(eq(meetings.orgId, viewer.orgId))
           .orderBy(desc(meetings.startsAt))
           .limit(limit ?? 8);
         return { meetings: rows };
@@ -413,6 +433,7 @@ export function buildTools(ctx: ToolContext, allowed: readonly string[]) {
         if (ctx.googleAccessToken) {
           try {
             const events = await listUpcomingEvents(ctx.googleAccessToken);
+            readPrivate = true;
             return { source: "google_calendar", events };
           } catch (err) {
             console.error("read_calendar google failed:", err);
@@ -422,7 +443,7 @@ export function buildTools(ctx: ToolContext, allowed: readonly string[]) {
         const rows = await db
           .select()
           .from(meetings)
-          .where(eq(meetings.orgId, ctx.orgId))
+          .where(eq(meetings.orgId, viewer.orgId))
           .orderBy(desc(meetings.startsAt))
           .limit(8);
         return {
@@ -449,6 +470,7 @@ export function buildTools(ctx: ToolContext, allowed: readonly string[]) {
               ctx.googleAccessToken,
               limit ?? 8
             );
+            readPrivate = true;
             return { source: "gmail", emails };
           } catch (err) {
             console.error("read_email google failed:", err);
@@ -469,7 +491,7 @@ export function buildTools(ctx: ToolContext, allowed: readonly string[]) {
         const rows = await db
           .select()
           .from(objectives)
-          .where(eq(objectives.orgId, ctx.orgId));
+          .where(eq(objectives.orgId, viewer.orgId));
         return { objectives: rows };
       },
     }),
@@ -483,14 +505,15 @@ export function buildTools(ctx: ToolContext, allowed: readonly string[]) {
       }),
       execute: async ({ status }) => {
         const where = status
-          ? and(eq(tasks.orgId, ctx.orgId), eq(tasks.status, status))
-          : eq(tasks.orgId, ctx.orgId);
+          ? and(visibleTasks(viewer), eq(tasks.status, status))
+          : visibleTasks(viewer);
         const rows = await db
           .select()
           .from(tasks)
           .where(where)
           .orderBy(desc(tasks.createdAt))
           .limit(50);
+        noteRestricted(rows.map((r) => ({ restricted: r.privateTo !== null })));
         return { tasks: rows };
       },
     }),
@@ -512,13 +535,14 @@ export function buildTools(ctx: ToolContext, allowed: readonly string[]) {
         const [row] = await db
           .insert(tasks)
           .values({
-            orgId: ctx.orgId,
+            orgId: viewer.orgId,
             title,
             description,
             priority: priority ?? "medium",
             owner,
             dueDate: dueDate ? new Date(dueDate) : undefined,
             source: "agent",
+            privateTo: privateTo(),
           })
           .returning();
         return { created: row };
@@ -538,10 +562,11 @@ export function buildTools(ctx: ToolContext, allowed: readonly string[]) {
         const [row] = await db
           .insert(memories)
           .values({
-            orgId: ctx.orgId,
+            orgId: viewer.orgId,
             content,
             type: type ?? "fact",
             sourceRef: "agent",
+            privateTo: privateTo(),
           })
           .returning();
         return { saved: row };

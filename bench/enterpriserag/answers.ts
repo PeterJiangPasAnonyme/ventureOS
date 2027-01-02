@@ -22,6 +22,7 @@ import { runAgent } from "../../src/lib/ai/orchestrator";
 import { CHAT_MODEL } from "../../src/lib/ai/provider";
 import { SEARCH_VERSION } from "../../src/lib/ai/retrieval";
 import { HAS_FACT, IS_CORRECT, STRIP_CITATIONS } from "./grading-prompts";
+import { benchmarkViewer } from "./access";
 import { assertBudget, record, spent } from "./spend";
 
 const JUDGE = "gpt-5.4";
@@ -134,6 +135,7 @@ async function main() {
   const todo = questions.filter((q) => !saved[q.question_id]).slice(0, limit);
   assertBudget(todo.length * 0.1);
   const [org] = await getDb().select().from(organizations).where(eq(organizations.slug, "redwood-inference"));
+  const viewer = await benchmarkViewer(org.id);
   const sql = postgres(process.env.DATABASE_URL!, { max: 2, prepare: false });
   const before = spent();
 
@@ -147,7 +149,7 @@ async function main() {
         let answer = "";
         const sources: Source[] = [];
         const tools: string[] = [];
-        for await (const event of runAgent({ org, copilotType: "general", input: q.question, triggeredBy: "benchmark" })) {
+        for await (const event of runAgent({ org, viewer, copilotType: "general", input: q.question, triggeredBy: "benchmark" })) {
           if (event.type === "error") throw new Error(event.message);
           if (event.type === "final") answer = event.brief;
           if (event.type !== "step" || event.step.type !== "observation") continue;

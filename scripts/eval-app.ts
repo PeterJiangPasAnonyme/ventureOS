@@ -27,6 +27,7 @@ import { chunkText } from "../src/lib/ai/ingest";
 import { embedText } from "../src/lib/ai/embeddings";
 import { EMBEDDING_DIMENSIONS } from "../src/lib/ai/provider";
 import { buildTools } from "../src/lib/ai/tools";
+import { companyViewer } from "../src/lib/access";
 import { requiredLookup } from "../src/lib/ai/lookup";
 import { COPILOTS } from "../src/lib/constants";
 import { requireDemoOrg } from "../src/lib/demo";
@@ -159,6 +160,7 @@ async function runAgentDirect(copilotType: string, input: string): Promise<Agent
   const events: Array<Record<string, unknown>> = [];
   for await (const event of runAgentLoop({
     org,
+    viewer: companyViewer(org.id),
     copilotType: copilotType as CopilotType,
     input,
     triggeredBy: "eval",
@@ -575,7 +577,7 @@ function printReport(suites: Suite[]) {
 }
 
 async function toolResult(orgId: string, name: string, args: Record<string, unknown>) {
-  const tools = buildTools({ orgId }, [name]);
+  const tools = buildTools({ viewer: companyViewer(orgId) }, [name]);
   const tool = tools[name as keyof typeof tools] as {
     execute?: (input: Record<string, unknown>, opts: { toolCallId: string; messages: unknown[] }) => Promise<unknown>;
   };

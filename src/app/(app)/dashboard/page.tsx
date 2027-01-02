@@ -1,5 +1,5 @@
 import Link from "next/link";
-import { getCurrentOrg } from "@/lib/org";
+import { getCurrentAccess } from "@/lib/org";
 import { getDashboardData } from "@/lib/db/queries";
 import { SetupNotice } from "@/components/setup-notice";
 import { PageHeader } from "@/components/page-header";
@@ -26,10 +26,11 @@ import {
 export const dynamic = "force-dynamic";
 
 export default async function DashboardPage() {
-  const org = await getCurrentOrg();
-  if (!org) return <SetupNotice />;
+  const access = await getCurrentAccess();
+  if (!access) return <SetupNotice />;
+  const { org, viewer } = access;
 
-  const data = await getDashboardData(org.id);
+  const data = await getDashboardData(viewer);
   const openTasks =
     data.taskCounts.todo +
     data.taskCounts.in_progress +

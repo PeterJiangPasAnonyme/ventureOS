@@ -71,6 +71,8 @@ export interface IngestInput {
   datePrecision?: "day" | "month";
   docKind?: DocKind;
   series?: string;
+  /** People and teams who may read it; leave out for the whole company. See lib/access. */
+  access?: string[];
   /** Parsed spreadsheet tabs. When present, they drive chunking instead of `content`. */
   sheets?: SheetData[];
 }
@@ -369,6 +371,7 @@ export async function ingestDocument(
       datePrecision: input.datePrecision ?? "day",
       docKind: input.docKind ?? "upload",
       series: input.series,
+      access: input.access ?? null,
     })
     .returning();
 

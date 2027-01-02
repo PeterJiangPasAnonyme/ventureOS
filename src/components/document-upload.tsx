@@ -26,6 +26,7 @@ export function DocumentUpload() {
   const [docDate, setDocDate] = useState("");
   const [docKind, setDocKind] = useState("upload");
   const [series, setSeries] = useState("");
+  const [visibility, setVisibility] = useState("company");
   const fileRef = useRef<HTMLInputElement>(null);
 
   const reset = () => {
@@ -34,6 +35,7 @@ export function DocumentUpload() {
     setDocDate("");
     setDocKind("upload");
     setSeries("");
+    setVisibility("company");
     setError(null);
     if (fileRef.current) fileRef.current.value = "";
   };
@@ -50,6 +52,7 @@ export function DocumentUpload() {
         form.append("title", title || file.name);
         if (docDate) form.append("docDate", docDate);
         form.append("docKind", docKind);
+        form.append("visibility", visibility);
         if (series.trim()) form.append("series", series.trim());
         res = await fetch("/api/ingest", { method: "POST", body: form });
       } else if (note.trim()) {
@@ -63,6 +66,7 @@ export function DocumentUpload() {
             docDate: docDate || undefined,
             docKind: docKind === "upload" ? "note" : docKind,
             series: series.trim() || undefined,
+            visibility,
           }),
         });
       } else {
@@ -136,6 +140,18 @@ export function DocumentUpload() {
                 <option value="roadmap">Roadmap</option>
               </select>
             </div>
+          </div>
+          <div className="space-y-1.5">
+            <Label htmlFor="doc-visibility">Who can see it</Label>
+            <select
+              id="doc-visibility"
+              value={visibility}
+              onChange={(e) => setVisibility(e.target.value)}
+              className="flex h-9 w-full rounded-md border border-input bg-transparent px-3 py-1 text-sm shadow-sm"
+            >
+              <option value="company">Everyone in the company</option>
+              <option value="me">Only me</option>
+            </select>
           </div>
           <div className="space-y-1.5">
             <Label htmlFor="doc-series">Version of</Label>

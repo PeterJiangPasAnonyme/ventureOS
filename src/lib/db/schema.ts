@@ -123,6 +123,8 @@ export const memberships = pgTable(
       .notNull()
       .references(() => users.id, { onDelete: "cascade" }),
     role: text("role").notNull().default("member"),
+    /** Teams this person is on; documents can be shared with a team. */
+    teams: text("teams").array().notNull().default(sql`'{}'::text[]`),
     createdAt: timestamp("created_at").notNull().defaultNow(),
   },
   (t) => ({
@@ -155,6 +157,8 @@ export const documents = pgTable(
     docKind: docKindEnum("doc_kind").notNull().default("upload"),
     /** Documents sharing a series are versions of one another; the newest is current. */
     series: text("series"),
+    /** Who may read this: null is the whole company, otherwise people and teams. See lib/access. */
+    access: text("access").array(),
     createdAt: timestamp("created_at").notNull().defaultNow(),
   },
   (t) => ({
@@ -363,6 +367,8 @@ export const tasks = pgTable(
     dueDate: timestamp("due_date"),
     source: text("source").default("manual"),
     sourceRef: uuid("source_ref"),
+    /** Set when an agent wrote this after reading something private. */
+    privateTo: uuid("private_to").references(() => users.id, { onDelete: "cascade" }),
     createdAt: timestamp("created_at").notNull().defaultNow(),
   },
   (t) => ({
@@ -385,6 +391,8 @@ export const memories = pgTable(
     content: text("content").notNull(),
     sourceRef: text("source_ref"),
     resolved: integer("resolved").notNull().default(0),
+    /** Set when an agent wrote this after reading something private. */
+    privateTo: uuid("private_to").references(() => users.id, { onDelete: "cascade" }),
     createdAt: timestamp("created_at").notNull().defaultNow(),
   },
   (t) => ({
@@ -426,6 +434,8 @@ export const agentRuns = pgTable(
     input: text("input").notNull(),
     brief: text("brief"),
     status: agentRunStatusEnum("status").notNull().default("running"),
+    /** Runs keep excerpts of what was read, so only this person may open them. Null: background job. */
+    userId: uuid("user_id").references(() => users.id, { onDelete: "cascade" }),
     triggeredBy: text("triggered_by").default("user"),
     createdAt: timestamp("created_at").notNull().defaultNow(),
     completedAt: timestamp("completed_at"),

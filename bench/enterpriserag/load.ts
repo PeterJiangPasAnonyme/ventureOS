@@ -16,6 +16,7 @@ import { pipeline } from "stream/promises";
 import postgres from "postgres";
 import { splitDocument, type IngestInput } from "../../src/lib/ai/ingest";
 import { EMBEDDING_DIMENSIONS, EMBEDDING_MODEL } from "../../src/lib/ai/provider";
+import { accessFor } from "./access";
 import { assertBudget, cost, record, spent } from "./spend";
 
 export const BENCH_ORG = { slug: "redwood-inference", name: "Redwood Inference", oneLiner: "Runs AI models for other businesses" };
@@ -172,7 +173,7 @@ async function main() {
     while (next < batches.length) {
       const batch = batches[next++].map((line) => {
         const input = toInput(line);
-        return { id: randomUUID(), input, pieces: splitDocument(input).pieces };
+        return { id: randomUUID(), input, access: accessFor(line), pieces: splitDocument(input).pieces };
       });
       const pieces = batch.flatMap((d) => d.pieces.map((text, i) => ({ documentId: d.id, i, text })));
       assertBudget(cost(EMBEDDING_MODEL, pieces.reduce((n, p) => n + p.text.length, 0) / 3));
@@ -186,7 +187,7 @@ async function main() {
 
       await sql.begin(async (tx) => {
         await tx`insert into documents ${tx(
-          batch.map(({ id, input }) => ({
+          batch.map(({ id, input, access }) => ({
             id,
             org_id: org.id,
             title: input.title,
@@ -194,6 +195,7 @@ async function main() {
             source: input.source!,
             doc_kind: input.docKind!,
             doc_date: input.docDate ?? null,
+            access,
             metadata: tx.json(input.metadata as postgres.JSONValue),
           }))
         )}`;

@@ -16,6 +16,7 @@ import { embedTexts } from "../../src/lib/ai/embeddings";
 import { searchKinds } from "../../src/lib/ai/lookup";
 import { SEARCH_MODEL } from "../../src/lib/ai/provider";
 import { SEARCH_VERSION, retrieveDetailed } from "../../src/lib/ai/retrieval";
+import { benchmarkViewer } from "./access";
 import { assertBudget, cost, record } from "./spend";
 
 interface Question {
@@ -83,6 +84,7 @@ async function main() {
 
   const sql = postgres(process.env.DATABASE_URL!, { max: CONCURRENCY, prepare: false });
   const [org] = await sql<{ id: string }[]>`select id from organizations where slug = 'redwood-inference'`;
+  const viewer = await benchmarkViewer(org.id);
   const docs = await sql<{ id: string; bench: string; kind: string }[]>`
     select id, metadata->>'benchId' bench, doc_kind kind from documents where org_id = ${org.id}`;
   const benchId = new Map(docs.map((d) => [d.id, d.bench]));
@@ -102,7 +104,7 @@ async function main() {
 
   const search = async (q: Question): Promise<Outcome> => {
     const started = Date.now();
-    const { chunks, skipped, tokens: used } = await retrieveDetailed(org.id, { queries: [q.question], question: q.question });
+    const { chunks, skipped, tokens: used } = await retrieveDetailed(viewer, { queries: [q.question], question: q.question });
     const ms = Date.now() - started;
     record(`search:${split}:${name}`, SEARCH_MODEL, used.input, used.output);
     const returned = Array.from(new Set(chunks.map((c) => benchId.get(c.documentId)!)));

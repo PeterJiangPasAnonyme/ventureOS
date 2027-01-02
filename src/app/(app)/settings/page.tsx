@@ -1,4 +1,4 @@
-import { getCurrentOrg } from "@/lib/org";
+import { getCurrentAccess } from "@/lib/org";
 import { getMemories } from "@/lib/db/queries";
 import { SetupNotice } from "@/components/setup-notice";
 import { PageHeader } from "@/components/page-header";
@@ -17,10 +17,11 @@ import { relativeTime } from "@/lib/utils";
 export const dynamic = "force-dynamic";
 
 export default async function SettingsPage() {
-  const org = await getCurrentOrg();
-  if (!org) return <SetupNotice />;
+  const access = await getCurrentAccess();
+  if (!access) return <SetupNotice />;
+  const { org, viewer } = access;
 
-  const memories = await getMemories(org.id);
+  const memories = await getMemories(viewer);
 
   const env = [
     { label: "OpenAI (LLM + embeddings)", ok: hasOpenAI() },

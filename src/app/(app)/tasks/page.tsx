@@ -1,4 +1,4 @@
-import { getCurrentOrg } from "@/lib/org";
+import { getCurrentAccess } from "@/lib/org";
 import { getTasks } from "@/lib/db/queries";
 import { SetupNotice } from "@/components/setup-notice";
 import { PageHeader } from "@/components/page-header";
@@ -7,10 +7,10 @@ import { TaskBoard, type TaskDTO } from "@/components/task-board";
 export const dynamic = "force-dynamic";
 
 export default async function TasksPage() {
-  const org = await getCurrentOrg();
-  if (!org) return <SetupNotice />;
+  const access = await getCurrentAccess();
+  if (!access) return <SetupNotice />;
 
-  const tasks = await getTasks(org.id);
+  const tasks = await getTasks(access.viewer);
   const dto: TaskDTO[] = tasks.map((t) => ({
     id: t.id,
     title: t.title,

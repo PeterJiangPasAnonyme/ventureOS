@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
 import { authorizeApi } from "@/lib/org";
+import { personPrincipal } from "@/lib/access";
 import { ingestDocument } from "@/lib/ai/ingest";
 import { docKindEnum } from "@/lib/db/schema";
 import type { Document, DocKind } from "@/lib/db/schema";
@@ -19,7 +20,8 @@ async function extractPdf(file: File): Promise<string> {
 export async function POST(req: NextRequest) {
   const access = await authorizeApi();
   if (!access.ok) return access.response;
-  const { org } = access;
+  const { org, self, viewingAs } = access;
+  const owner = viewingAs ?? self;
 
   const contentType = req.headers.get("content-type") || "";
 
@@ -31,6 +33,7 @@ export async function POST(req: NextRequest) {
     let docDateRaw: string | undefined;
     let docKindRaw: string | undefined;
     let series: string | undefined;
+    let visibility: string | undefined;
 
     if (contentType.includes("multipart/form-data")) {
       const form = await req.formData();
@@ -39,6 +42,7 @@ export async function POST(req: NextRequest) {
       docDateRaw = (form.get("docDate") as string) || undefined;
       docKindRaw = (form.get("docKind") as string) || undefined;
       series = (form.get("series") as string) || undefined;
+      visibility = (form.get("visibility") as string) || undefined;
       if (!file) {
         return NextResponse.json({ error: "No file provided" }, { status: 400 });
       }
@@ -57,6 +61,13 @@ export async function POST(req: NextRequest) {
       docDateRaw = body.docDate || undefined;
       docKindRaw = body.docKind || undefined;
       series = body.series || undefined;
+      visibility = body.visibility || undefined;
+    }
+
+    // Email is personal unless its owner says otherwise.
+    visibility ??= source === "email" ? "me" : "company";
+    if (visibility !== "me" && visibility !== "company") {
+      return NextResponse.json({ error: "visibility must be me or company" }, { status: 400 });
     }
 
     const docDate = docDateRaw ? new Date(`${docDateRaw}T12:00:00Z`) : undefined;
@@ -85,6 +96,7 @@ export async function POST(req: NextRequest) {
       docDate,
       docKind,
       series: series?.trim() || undefined,
+      access: visibility === "me" ? [personPrincipal(owner.email)] : undefined,
     });
 
     return NextResponse.json({

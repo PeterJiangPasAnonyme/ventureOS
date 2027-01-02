@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { z } from "zod";
 import { authorizeApi } from "@/lib/org";
+import { visibleTasks } from "@/lib/access";
 import { getDb } from "@/lib/db";
 import { tasks } from "@/lib/db/schema";
 import { and, eq } from "drizzle-orm";
@@ -20,13 +21,12 @@ export async function PATCH(
 ) {
   const access = await authorizeApi();
   if (!access.ok) return access.response;
-  const { org } = access;
   const body = patchSchema.parse(await req.json());
   const db = getDb();
   const [row] = await db
     .update(tasks)
     .set(body)
-    .where(and(eq(tasks.id, params.id), eq(tasks.orgId, org.id)))
+    .where(and(eq(tasks.id, params.id), visibleTasks(access.viewer)))
     .returning();
   if (!row) return NextResponse.json({ error: "Not found" }, { status: 404 });
   return NextResponse.json({ task: row });
@@ -38,10 +38,9 @@ export async function DELETE(
 ) {
   const access = await authorizeApi();
   if (!access.ok) return access.response;
-  const { org } = access;
   const db = getDb();
   await db
     .delete(tasks)
-    .where(and(eq(tasks.id, params.id), eq(tasks.orgId, org.id)));
+    .where(and(eq(tasks.id, params.id), visibleTasks(access.viewer)));
   return NextResponse.json({ ok: true });
 }

@@ -1,8 +1,9 @@
 import { getDb } from "@/lib/db";
 import { chunks, documents, organizations } from "@/lib/db/schema";
-import { and, asc, cosineDistance, desc, eq, inArray, notInArray, sql, type SQL } from "drizzle-orm";
+import { and, asc, cosineDistance, desc, eq, inArray, not, notInArray, sql, type SQL } from "drizzle-orm";
 import { embedTexts } from "./embeddings";
 import { formatDocDate } from "@/lib/utils";
+import { visibleDocuments, type Viewer } from "@/lib/access";
 import type { DocKind } from "@/lib/db/schema";
 import { searchKinds, titleHints } from "./lookup";
 import { hasOpenAI } from "./provider";
@@ -18,6 +19,8 @@ export interface RetrievedChunk {
   series: string | null;
   /** False when a newer document in the same series exists. */
   latestInSeries: boolean;
+  /** Not everyone in the company may read this document. */
+  restricted: boolean;
   content: string;
   similarity: number;
   matchedQuery: string;
@@ -134,12 +137,17 @@ interface DocInfo {
   docDate: Date | null;
   datePrecision: string;
   series: string | null;
+  restricted: boolean;
 }
 
-/** Which documents are eligible, and which are the newest in their series. */
-async function eligibleDocuments(orgId: string, opts: RetrieveOptions) {
+/**
+ * Which documents are eligible, and which are the newest in their series. Documents the
+ * viewer may not read come back only as ids to exclude; "newest" means newest they can see.
+ */
+async function eligibleDocuments(viewer: Viewer, opts: RetrieveOptions) {
   const db = getDb();
-  const docs: DocInfo[] = await db
+  const visible = visibleDocuments(viewer);
+  const visibleDocs = db
     .select({
       id: documents.id,
       title: documents.title,
@@ -148,9 +156,15 @@ async function eligibleDocuments(orgId: string, opts: RetrieveOptions) {
       docDate: documents.docDate,
       datePrecision: documents.datePrecision,
       series: documents.series,
+      restricted: sql<boolean>`${documents.access} is not null`,
     })
     .from(documents)
-    .where(eq(documents.orgId, orgId));
+    .where(visible);
+  const hiddenDocs = db
+    .select({ id: documents.id })
+    .from(documents)
+    .where(and(eq(documents.orgId, viewer.orgId), not(visible)));
+  const [docs, hidden]: [DocInfo[], Array<{ id: string }>] = await Promise.all([visibleDocs, hiddenDocs]);
 
   const asOf = opts.asOf?.getTime();
   const kinds = opts.kinds ?? searchKinds([opts.question, ...opts.queries].filter(Boolean).join(" "));
@@ -179,9 +193,10 @@ async function eligibleDocuments(orgId: string, opts: RetrieveOptions) {
   const byId = new Map(docs.map((d) => [d.id, d]));
   const ids = eligible.map((d) => d.id);
   const eligibleIds = new Set(ids);
-  const excluded = docs.filter((d) => !eligibleIds.has(d.id)).map((d) => d.id);
+  const excluded = [...hidden, ...docs.filter((d) => !eligibleIds.has(d.id))].map((d) => d.id);
   return {
     ids,
+    eligibleIds,
     /** The shorter way to say which documents to search; most searches exclude few or none. */
     scope: !excluded.length
       ? undefined
@@ -411,13 +426,14 @@ export interface RetrieveResult {
  *    documents it did not pick, since a question may need several.
  *
  * Without a model, or if a call fails, the fused order is used. By default only the
- * newest document in each series is searched.
+ * newest document in each series is searched, and only documents the viewer may read.
  */
 export async function retrieveDetailed(
-  orgId: string,
+  viewer: Viewer,
   input: string | RetrieveOptions,
   k?: number
 ): Promise<RetrieveResult> {
+  const { orgId } = viewer;
   const opts: RetrieveOptions = typeof input === "string" ? { queries: [input], k } : input;
   const queries = opts.queries.map((q) => q.trim()).filter(Boolean).slice(0, 6);
   const empty: RetrieveResult = { chunks: [], silent: [], skipped: [], tokens: { input: 0, output: 0 } };
@@ -444,11 +460,13 @@ export async function retrieveDetailed(
     return { guess, rankings: [await searchOne(orgId, scope, guess.value, embedding, question)] };
   };
 
-  const { ids, scope, byId, isLatest } = await eligibleDocuments(orgId, opts);
+  const { ids, eligibleIds, scope, byId, isLatest } = await eligibleDocuments(viewer, opts);
   if (!ids.length) return empty;
   const [asked, guessed] = await Promise.all([searchQuestions(scope), searchGuess(scope)]);
 
-  const fused = fuse([...asked, ...guessed.rankings]);
+  // The queries already exclude these. Checking again means a document added or locked
+  // since the list was read can never get through.
+  const fused = fuse([...asked, ...guessed.rankings]).filter((c) => eligibleIds.has(c.documentId));
   const read = addNewDocuments(fused.slice(0, RERANK_BEST), fused, RERANK_BEST + RERANK_NEW_DOCUMENTS);
   const ranked = await rerankPassages(target, read.map((c) => c.content));
   const limit = opts.k ?? DEFAULT_K;
@@ -486,6 +504,7 @@ export async function retrieveDetailed(
       docDate: formatDocDate(doc.docDate, doc.datePrecision),
       series: doc.series,
       latestInSeries: isLatest(doc),
+      restricted: doc.restricted,
       content: c.content,
       similarity: c.similarity,
       matchedQuery: c.matchedQuery,
@@ -508,9 +527,9 @@ export async function retrieveDetailed(
 }
 
 export async function retrieveContext(
-  orgId: string,
+  viewer: Viewer,
   input: string | RetrieveOptions,
   k?: number
 ): Promise<RetrievedChunk[]> {
-  return (await retrieveDetailed(orgId, input, k)).chunks;
+  return (await retrieveDetailed(viewer, input, k)).chunks;
 }

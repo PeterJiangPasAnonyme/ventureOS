@@ -3,6 +3,7 @@ import { getDb } from "@/lib/db";
 import { organizations } from "@/lib/db/schema";
 import { eq } from "drizzle-orm";
 import { runAgentToCompletion } from "@/lib/ai/orchestrator";
+import { companyViewer } from "@/lib/access";
 
 /**
  * Durable, event-triggered agent run. Lets any part of the app (or an external
@@ -29,6 +30,7 @@ export const runAgentJob = inngest.createFunction(
       if (!org) throw new Error(`Org ${data.orgId} not found`);
       return runAgentToCompletion({
         org,
+        viewer: companyViewer(org.id),
         copilotType: data.copilotType,
         input: data.input,
         triggeredBy: data.triggeredBy ?? "inngest",
@@ -69,6 +71,7 @@ export const dailyFollowupSweep = inngest.createFunction(
         if (!org) return { skipped: true };
         const res = await runAgentToCompletion({
           org,
+          viewer: companyViewer(org.id),
           copilotType: "task_management",
           input:
             "Review our objectives, open tasks, and recent activity. Surface follow-ups I owe, flag anything slipping or blocked, and create tasks for new action items. Save key follow-ups to memory.",

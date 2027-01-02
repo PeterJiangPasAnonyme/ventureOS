@@ -1,4 +1,4 @@
-import { getCurrentOrg } from "@/lib/org";
+import { getCurrentAccess } from "@/lib/org";
 import { getMeetings } from "@/lib/db/queries";
 import { SetupNotice } from "@/components/setup-notice";
 import { PageHeader } from "@/components/page-header";
@@ -16,8 +16,9 @@ import Link from "next/link";
 export const dynamic = "force-dynamic";
 
 export default async function MeetingsPage() {
-  const org = await getCurrentOrg();
-  if (!org) return <SetupNotice />;
+  const access = await getCurrentAccess();
+  if (!access) return <SetupNotice />;
+  const { org } = access;
 
   const meetings = await getMeetings(org.id);
   const now = Date.now();

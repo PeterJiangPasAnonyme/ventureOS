@@ -1,9 +1,10 @@
 import { NextRequest, NextResponse } from "next/server";
 import { z } from "zod";
 import { authorizeApi } from "@/lib/org";
+import { visibleTasks } from "@/lib/access";
 import { getDb } from "@/lib/db";
 import { tasks } from "@/lib/db/schema";
-import { desc, eq } from "drizzle-orm";
+import { desc } from "drizzle-orm";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -19,12 +20,11 @@ const createSchema = z.object({
 export async function GET() {
   const access = await authorizeApi();
   if (!access.ok) return access.response;
-  const { org } = access;
   const db = getDb();
   const rows = await db
     .select()
     .from(tasks)
-    .where(eq(tasks.orgId, org.id))
+    .where(visibleTasks(access.viewer))
     .orderBy(desc(tasks.createdAt));
   return NextResponse.json({ tasks: rows });
 }

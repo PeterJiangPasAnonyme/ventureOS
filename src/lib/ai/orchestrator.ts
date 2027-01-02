@@ -2,6 +2,7 @@ import { generateText, streamText, stepCountIs } from "ai";
 import { getDb } from "@/lib/db";
 import { agentRuns, agentSteps } from "@/lib/db/schema";
 import { eq } from "drizzle-orm";
+import type { Viewer } from "@/lib/access";
 import type { AgentStepType, CopilotType, Organization } from "@/lib/db/schema";
 import { chatModel, hasOpenAI } from "./provider";
 import { buildTools } from "./tools";
@@ -13,6 +14,8 @@ import { compactEvidence } from "./evidence";
 
 export interface RunAgentArgs {
   org: Organization;
+  /** Whose permissions the run reads with, and who may open it afterwards. */
+  viewer: Viewer;
   copilotType: CopilotType;
   input: string;
   googleAccessToken?: string;
@@ -100,7 +103,8 @@ export async function* runAgent(args: RunAgentArgs): AsyncGenerator<AgentEvent> 
   const [run] = await db
     .insert(agentRuns)
     .values({
-      orgId: args.org.id,
+      orgId: args.viewer.orgId,
+      userId: args.viewer.userId,
       copilotType: args.copilotType,
       input: args.input,
       status: "running",
@@ -151,7 +155,7 @@ async function* realRun(
   const tools = forceFirstLookup(
     buildTools(
       {
-        orgId: args.org.id,
+        viewer: args.viewer,
         question: args.input,
         googleAccessToken: args.googleAccessToken,
       },
@@ -325,7 +329,7 @@ async function* mockRun(
   }
 
   // Retrieval (real, works offline via fallback embeddings)
-  const retrieved = await retrieveContext(args.org.id, { queries: [args.input], k: 6 });
+  const retrieved = await retrieveContext(args.viewer, { queries: [args.input], k: 6 });
   {
     const step = {
       order: nextOrder(),
@@ -355,7 +359,7 @@ async function* mockRun(
     requiredLookup(args.input, allowedTools) ??
     allowedTools.find((t) => t !== "retrieve_context");
   if (extraTool) {
-    const tools = buildTools({ orgId: args.org.id }, [extraTool]);
+    const tools = buildTools({ viewer: args.viewer }, [extraTool]);
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
     const t = (tools as any)[extraTool];
     if (t?.execute) {

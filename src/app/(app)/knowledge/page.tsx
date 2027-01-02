@@ -1,5 +1,6 @@
-import { getCurrentOrg } from "@/lib/org";
+import { getCurrentAccess } from "@/lib/org";
 import {
+  countDocuments,
   getDocuments,
   getCompetitors,
   getMarketNotes,
@@ -16,16 +17,18 @@ import {
 } from "@/components/ui/card";
 import { Badge } from "@/components/ui/badge";
 import { formatDate, formatDocDate } from "@/lib/utils";
-import { FileText, Building2, Swords } from "lucide-react";
+import { FileText, Building2, Swords, Lock } from "lucide-react";
 
 export const dynamic = "force-dynamic";
 
 export default async function KnowledgePage() {
-  const org = await getCurrentOrg();
-  if (!org) return <SetupNotice />;
+  const access = await getCurrentAccess();
+  if (!access) return <SetupNotice />;
+  const { org, viewer } = access;
 
-  const [docs, comps, notes] = await Promise.all([
-    getDocuments(org.id),
+  const [docs, docCount, comps, notes] = await Promise.all([
+    getDocuments(viewer),
+    countDocuments(viewer),
     getCompetitors(org.id),
     getMarketNotes(org.id),
   ]);
@@ -52,7 +55,7 @@ export default async function KnowledgePage() {
           <Tabs defaultValue="documents">
             <TabsList>
               <TabsTrigger value="documents">
-                Documents ({docs.length})
+                Documents ({docCount.toLocaleString("en-US")})
               </TabsTrigger>
               <TabsTrigger value="company">Company</TabsTrigger>
               <TabsTrigger value="market">
@@ -69,6 +72,11 @@ export default async function KnowledgePage() {
                 />
               ) : (
                 <div className="space-y-2">
+                  {docCount > docs.length ? (
+                    <p className="text-xs text-muted-foreground">
+                      The {docs.length} most recent are listed. Copilots search all of them.
+                    </p>
+                  ) : null}
                   {docs.map((d) => (
                     <Card key={d.id}>
                       <CardContent className="p-4">
@@ -87,6 +95,11 @@ export default async function KnowledgePage() {
                             <div className="flex items-center gap-1.5">
                               {d.series && newestInSeries.get(d.series) !== d.id ? (
                                 <Badge variant="outline">older version</Badge>
+                              ) : null}
+                              {d.access ? (
+                                <Badge variant="outline">
+                                  <Lock className="mr-1 h-3 w-3" /> restricted
+                                </Badge>
                               ) : null}
                               <Badge variant="secondary">{d.docKind}</Badge>
                             </div>

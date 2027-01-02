@@ -16,7 +16,7 @@ const bodySchema = z.object({
 export async function POST(req: NextRequest) {
   const access = await authorizeApi();
   if (!access.ok) return access.response;
-  const { org, session } = access;
+  const { org, viewer, viewingAs, self, session } = access;
 
   let parsed;
   try {
@@ -28,7 +28,8 @@ export async function POST(req: NextRequest) {
     });
   }
 
-  const googleAccessToken = session.accessToken;
+  // The signed-in account's own inbox and calendar are not the colleague's.
+  const googleAccessToken = viewingAs ? undefined : session.accessToken;
 
   const encoder = new TextEncoder();
   const stream = new ReadableStream<Uint8Array>({
@@ -36,9 +37,11 @@ export async function POST(req: NextRequest) {
       try {
         for await (const event of runAgent({
           org,
+          viewer,
           copilotType: parsed.copilotType,
           input: parsed.input,
           googleAccessToken,
+          triggeredBy: viewingAs ? `view-as:${self.email}` : "user",
         })) {
           controller.enqueue(encoder.encode(JSON.stringify(event) + "\n"));
         }

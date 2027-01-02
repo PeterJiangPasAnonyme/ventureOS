@@ -1,6 +1,6 @@
 import { notFound } from "next/navigation";
 import { copilotBySlug } from "@/lib/constants";
-import { getCurrentOrg } from "@/lib/org";
+import { getCurrentAccess } from "@/lib/org";
 import { SetupNotice } from "@/components/setup-notice";
 import { CopilotWorkspace } from "@/components/copilot-workspace";
 
@@ -14,8 +14,8 @@ export default async function CopilotPage({
   const meta = copilotBySlug(params.slug);
   if (!meta) notFound();
 
-  const org = await getCurrentOrg();
-  if (!org) return <SetupNotice />;
+  const access = await getCurrentAccess();
+  if (!access) return <SetupNotice />;
 
   return (
     <CopilotWorkspace
